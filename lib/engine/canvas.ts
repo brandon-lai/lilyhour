@@ -19,7 +19,9 @@ export const CANON_W = 1024
 /** Paint thickness units: one unit of lead white has a scattering power (S·X) of about 1. */
 const LOAD_MAX = 9
 /** How much of the film underneath joins the mix when new paint lands on it. */
-const MIX_DEPTH = 2.4
+const MIX_DEPTH = 1.1
+// most of what a loaded brush lays down is its own paint; the rest is what it dragged along
+const PICKUP_MAX = 0.3
 const THICK_CAP = 40
 /** Weave thread spacing in canonical pixels. */
 const WEAVE_PERIOD = 3.1
@@ -38,11 +40,11 @@ interface ToolSpec {
 
 const TOOLS: ToolSpec[] = [
   // flat: square-ended, crisp, streaky
-  { roundCap: false, soft: 0.14, taperIn: 1, taperOut: 0.92, bristles: 0.62, streak: 0.55, edgeNoise: 0.16, ridge: 0.35, dry: 0.5 },
+  { roundCap: false, soft: 0.09, taperIn: 1, taperOut: 0.92, bristles: 0.62, streak: 0.55, edgeNoise: 0.16, ridge: 0.35, dry: 0.5 },
   // filbert: rounded tip, softer
-  { roundCap: true, soft: 0.22, taperIn: 0.78, taperOut: 0.8, bristles: 0.55, streak: 0.42, edgeNoise: 0.14, ridge: 0.28, dry: 0.45 },
+  { roundCap: true, soft: 0.13, taperIn: 0.78, taperOut: 0.8, bristles: 0.55, streak: 0.42, edgeNoise: 0.14, ridge: 0.28, dry: 0.45 },
   // round: pointed both ends
-  { roundCap: true, soft: 0.3, taperIn: 0.45, taperOut: 0.35, bristles: 0.75, streak: 0.3, edgeNoise: 0.1, ridge: 0.2, dry: 0.35 },
+  { roundCap: true, soft: 0.2, taperIn: 0.45, taperOut: 0.35, bristles: 0.75, streak: 0.3, edgeNoise: 0.1, ridge: 0.2, dry: 0.35 },
   // palette knife: sharp, flat, few streaks, ridges at the edges
   { roundCap: false, soft: 0.05, taperIn: 1, taperOut: 1, bristles: 0.25, streak: 0.12, edgeNoise: 0.06, ridge: 0.7, dry: 0.15 },
   // scraping with the knife
@@ -85,6 +87,8 @@ export class PaintCanvas {
   readonly h: number
   readonly conc: Float32Array
   readonly thick: Float32Array
+  /** surface height for the light: the marks of the last strokes, flattened where wet paint was worked */
+  readonly relief: Float32Array
   readonly wet: Int32Array
   day = 0
   /** pile mixtures, normalised */
@@ -109,6 +113,7 @@ export class PaintCanvas {
     const n = this.w * this.h
     this.conc = new Float32Array(n * NP)
     this.thick = new Float32Array(n)
+    this.relief = new Float32Array(n)
     this.wet = new Int32Array(n).fill(-1000)
   }
 
@@ -235,7 +240,7 @@ export class PaintCanvas {
           pi = sy * W + sx
           const t = this.thick[pi]
           const wetness = this.wet[pi] === day ? 1 : this.wet[pi] === day - 1 ? 0.2 : 0.06
-          a = 0.42 * wetness * (t < 2.5 ? t / 2.5 : 1) * (0.45 + 0.55 * pressure) * (0.6 + 0.8 * thin)
+          a = 0.14 * wetness * (t < 2.5 ? t / 2.5 : 1) * (0.45 + 0.55 * pressure) * (0.6 + 0.8 * thin)
         }
         if (a > 0 && pi >= 0) {
           const nq = q * (1 - a) + a
@@ -244,7 +249,7 @@ export class PaintCanvas {
           q = nq
         } else q *= 1 - 0.05
         const cell = iu * NV + iv
-        pickW[cell] = q > 0.6 ? 0.6 : q
+        pickW[cell] = q > PICKUP_MAX ? PICKUP_MAX : q
         for (let k = 0; k < NP; k++) pickC[cell * NP + k] = this.mixTmp[k]
       }
     }
@@ -255,6 +260,7 @@ export class PaintCanvas {
     const brush = this.mixTmp
     const conc = this.conc
     const thick = this.thick
+    const relief = this.relief
     const wet = this.wet
     const invSc = 1 / sc
     const soft = spec.soft
@@ -319,7 +325,9 @@ export class PaintCanvas {
           const p = y * W + x
           const stain = 0.05 + 0.16 * (1 - weave(fx * invSc, fy * invSc))
           const h = thick[p]
-          if (h > stain) thick[p] = h - (h - stain) * mask * (0.6 + 0.4 * pressure)
+          const k = mask * (0.6 + 0.4 * pressure)
+          if (h > stain) thick[p] = h - (h - stain) * k
+          relief[p] *= 1 - 0.9 * k
           continue
         }
 
@@ -337,10 +345,11 @@ export class PaintCanvas {
         const profile = 1.12 - 0.26 * u + (u < 0.08 ? 0.25 * (1 - u / 0.08) : 0)
         const ridge = 1 + spec.ridge * smoothstep(0.5, 0.92, av) * (1 - smoothstep(0.92, 1.05, r))
         let a = units * profile * bload * runOut * tex * mask * ridge
-        // dry brush: a starved brush only catches the tops of the threads
+        // dry brush: a starved brush only catches the tops of the threads; a turpentine wash
+        // runs down into the weave, so the lay-in leaves no pinholes of bare ground
         const T = weave(fx * invSc, fy * invSc)
         const rel = a / (units + 1e-9)
-        const grip = smoothstep(0, 0.32, rel * 1.45 + T * 0.62 - 0.5)
+        const grip = smoothstep(0, 0.32, rel * 1.45 + T * 0.62 - 0.5 + thin * 0.7)
         a *= grip
         if (a < 1e-4) continue
         const p = y * W + x
@@ -379,6 +388,10 @@ export class PaintCanvas {
         let h1 = isKnife ? h0 * (1 - 0.45 * mask) + ap : h0 + ap
         if (h1 > THICK_CAP) h1 = THICK_CAP
         thick[p] = h1
+        // The brush smooths the wet paint it passes through and leaves its own furrows; dry
+        // paint keeps its marks and the new paint sits on them. The knife flattens hardest.
+        const flat = (isKnife ? 0.92 : 0.2 + 0.55 * wetness) * mask * (0.55 + 0.45 * pressure)
+        relief[p] = relief[p] * (1 - flat) + ap
         wet[p] = day
       }
     }
@@ -410,7 +423,7 @@ export class PaintCanvas {
     const t = this.thick[p]
     const inv = 1 / this.scale
     const w = weave((x + 0.5) * inv, (y + 0.5) * inv)
-    return t * RELIEF_PER_UNIT + w * WEAVE_RELIEF * (1 - smoothstep(0, 3.2, t))
+    return this.relief[p] * RELIEF_PER_UNIT + w * WEAVE_RELIEF * (1 - smoothstep(0, 3.2, t))
   }
 
   /**

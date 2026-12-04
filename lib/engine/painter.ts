@@ -1,0 +1,724 @@
+// The painter's hand: turns what he sees and what he intends into strokes.
+//
+// It works the way the Impressionists taught themselves to work outdoors, and the way
+// Hertzmann (1998) taught a computer to place painterly strokes: big thin strokes first to lay
+// in the masses, then progressively smaller ones only where the canvas is still wrong. On top
+// of that sit the habits of his manner:
+//   - colour is seen through a manner transform: darks lifted (little or no black), shadows
+//     turned toward blue-violet, lights warmed, colour pushed;
+//   - strokes follow the form where the scene has a clear direction and his habitual hand
+//     where it does not;
+//   - colour is broken: neighbouring touches vary in hue and value, with an occasional touch of
+//     the complement, so the colour mixes in the eye;
+//   - paint is thick in the lights.
+// Every colour is a real mixture from his palette (recipes.ts), and every stroke is applied to
+// a working canvas by the same engine that replays it, so the planner sees what it has done.
+//
+// The planner runs in chunks: each call paints a few hundred strokes and returns, so a painting
+// can be carried across ticks and days. It is not part of the replay, so it may use Math freely.
+import { PaintCanvas, type Rect } from "./canvas"
+import { LogWriter, PASS, TOOL, quantise, type Stroke } from "./log"
+import { RecipeBook } from "./recipes"
+import { linearToOklab } from "./color"
+import { blurLab, orientation, toLab, type LabImage, type OrientationField, type RGBImage } from "./image"
+import { NP } from "./km"
+import { noise2, rng } from "./math"
+
+export interface Intent {
+  /** colour of the light: -1 cool .. +1 warm */
+  warmth: number
+  /** 0 tight .. 1 loose: stroke size, angle play, how much detail survives */
+  looseness: number
+  /** 0..1: how strongly shadows turn blue-violet */
+  shadowViolet: number
+  /** -1 low key .. +1 high key */
+  key: number
+  /** pigment ids allowed today; lead white is always on the palette */
+  palette: string[]
+  /** 0..1: how much colour is broken into separate touches */
+  brokenness: number
+  /** 0..1: thick paint in the lights */
+  impasto: number
+  /** habitual stroke direction (radians, image coordinates, y down) and how strongly he keeps to it */
+  handAngle: number
+  handWeight: number
+  seed: number
+}
+
+export const MONET_PALETTE = ["lead_white", "cadmium_yellow", "vermilion", "madder", "cobalt_violet", "ultramarine", "cobalt_blue", "viridian", "emerald_green"]
+
+export const DEFAULT_INTENT: Intent = {
+  warmth: 0.3,
+  looseness: 0.5,
+  shadowViolet: 0.6,
+  key: 0.3,
+  palette: MONET_PALETTE,
+  brokenness: 0.6,
+  impasto: 0.5,
+  handAngle: -0.55,
+  handWeight: 0.35,
+  seed: 1,
+}
+
+/** Scene knowledge a painter brings: where strokes should lie flat (water) and how strongly. */
+export interface Hints {
+  /** preferred stroke angle per working pixel (radians) */
+  angle: Float32Array
+  /** 0..1 per working pixel */
+  weight: Float32Array
+}
+
+interface PassSpec {
+  pass: number
+  /** canonical px */
+  width: number
+  len: [number, number]
+  /** blur of the target this pass paints toward, canonical px */
+  sigma: number
+  /** orientation scale, canonical px */
+  fieldSigma: number
+  /** cell size as a fraction of the brush width */
+  grid: number
+  /** mean OKLab error a cell needs before it gets a stroke (lay-in: none) */
+  threshold: number
+  scans: number
+  /** stroke budget as a multiple of the number of cells */
+  budget: number
+  tools: [number, number][]
+  load: [number, number]
+  thin: [number, number]
+  pressure: [number, number]
+  /** colour jitter scale */
+  jitter: number
+  /** chance of a complementary touch, times brokenness */
+  complement: number
+  /** chance of a touch of a neighbouring hue, times brokenness */
+  analogous: number
+  /** angle play, radians */
+  anglePlay: number
+  /** sim seconds per stroke */
+  seconds: number
+}
+
+const PASS_SPECS: PassSpec[] = [
+  {
+    pass: PASS.layIn, width: 44, len: [70, 130], sigma: 18, fieldSigma: 24, grid: 0.8, threshold: 0, scans: 1, budget: 1.0,
+    tools: [[TOOL.flat, 1]], load: [100, 150], thin: [150, 215], pressure: [110, 150], jitter: 0.35, complement: 0, analogous: 0, anglePlay: 0.3, seconds: 5,
+  },
+  {
+    pass: PASS.masses, width: 19, len: [40, 84], sigma: 8, fieldSigma: 12, grid: 0.85, threshold: 0.045, scans: 2, budget: 1.4,
+    tools: [[TOOL.flat, 0.5], [TOOL.filbert, 0.5]], load: [150, 205], thin: [0, 40], pressure: [130, 185], jitter: 0.6, complement: 0.03, analogous: 0.2, anglePlay: 0.25, seconds: 3.5,
+  },
+  {
+    pass: PASS.broken, width: 10, len: [22, 48], sigma: 4, fieldSigma: 7, grid: 0.8, threshold: 0.02, scans: 1, budget: 1.2,
+    tools: [[TOOL.filbert, 0.6], [TOOL.flat, 0.25], [TOOL.round, 0.15]], load: [150, 220], thin: [0, 20], pressure: [140, 200], jitter: 1, complement: 0.08, analogous: 0.55, anglePlay: 0.35, seconds: 2.5,
+  },
+  {
+    pass: PASS.accents, width: 6, len: [10, 26], sigma: 3, fieldSigma: 5, grid: 0.85, threshold: 0.06, scans: 1, budget: 0.35,
+    tools: [[TOOL.round, 0.7], [TOOL.filbert, 0.3]], load: [180, 240], thin: [0, 10], pressure: [140, 200], jitter: 0.7, complement: 0.03, analogous: 0.35, anglePlay: 0.35, seconds: 2.5,
+  },
+]
+
+/** Returning to a canvas on another day: mid-size strokes wherever it has drifted from the scene. */
+const CORRECTIONS: PassSpec = {
+  pass: PASS.corrections, width: 11, len: [20, 46], sigma: 5, fieldSigma: 8, grid: 0.85, threshold: 0.05, scans: 1, budget: 0.8,
+  tools: [[TOOL.filbert, 0.6], [TOOL.flat, 0.4]], load: [150, 210], thin: [0, 30], pressure: [140, 200], jitter: 0.8, complement: 0.06, analogous: 0.3, anglePlay: 0.3, seconds: 3,
+}
+
+export const PASS_COUNT = PASS_SPECS.length
+
+/** What he is looking at, seen through his manner, prepared at the working scale. */
+export class Target {
+  readonly w: number
+  readonly h: number
+  readonly scale: number
+  readonly base: LabImage
+  private levels = new Map<number, LabImage>()
+  private fields = new Map<number, OrientationField>()
+  hints?: Hints
+
+  constructor(img: RGBImage, canonW: number, canonH: number, scale: number, intent: Intent, hints?: Hints) {
+    this.scale = scale
+    this.w = Math.round(canonW * scale)
+    this.h = Math.round(canonH * scale)
+    this.base = manner(toLab(img, this.w, this.h), intent)
+    this.hints = hints
+  }
+
+  level(sigmaCanon: number): LabImage {
+    const k = Math.round(sigmaCanon * 10)
+    let l = this.levels.get(k)
+    if (!l) {
+      l = blurLab(this.base, sigmaCanon * this.scale)
+      this.levels.set(k, l)
+    }
+    return l
+  }
+
+  field(sigmaCanon: number): OrientationField {
+    const k = Math.round(sigmaCanon * 10)
+    let f = this.fields.get(k)
+    if (!f) {
+      f = orientation(this.level(Math.max(1, sigmaCanon * 0.35)), Math.max(1, sigmaCanon * this.scale))
+      this.fields.set(k, f)
+    }
+    return f
+  }
+}
+
+/**
+ * His manner, as a colour transform from what is there to what he paints. Measured against his
+ * own canvases (AIC 1933.1157, Water Lilies, 1906): the values stay close to the motif's, with
+ * the darks lifted (no black) and the lights held under white; there are almost no greys; and
+ * colour temperature carries the light. A passage darker than its surroundings turns cool, toward
+ * blue-violet, and one lighter than its surroundings turns toward the colour of the light. Hue is
+ * rotated rather than mixed toward the tint, because mixing a green toward violet in OKLab
+ * greys it, and greying is exactly what he did not do.
+ */
+export function manner(img: LabImage, intent: Intent): LabImage {
+  const out = new Float32Array(img.data.length)
+  const around = blurLab(img, Math.max(img.w, img.h) * 0.05)
+  const k = intent.key
+  const lo = 0.27 + 0.04 * k
+  const hi = 0.94
+  const coolH = (272 * Math.PI) / 180
+  const lightH = ((intent.warmth >= 0 ? 82 : 240) * Math.PI) / 180
+  const warm = Math.abs(intent.warmth)
+  const g = 1.12 + 0.15 * intent.brokenness
+  const cmax = 0.16
+  for (let i = 0; i < img.data.length; i += 3) {
+    const L = img.data[i]
+    const a = img.data[i + 1]
+    const b = img.data[i + 2]
+    // values: soft floor and ceiling, then the key
+    let L2 = smax(L, lo, 0.14)
+    L2 = -smax(-L2, -hi, 0.08)
+    L2 += 0.035 * k * (1 - L2)
+    // colour pushed, and no greys: a floor under the chroma
+    const C = Math.sqrt(a * a + b * b)
+    let h = Math.atan2(b, a)
+    // pushed, but the strongest colours held back (tanh knee) so the whole canvas keeps one key
+    const Cc = cmax * Math.tanh((C * g) / cmax)
+    let C2 = Math.sqrt(Cc * Cc + 0.03 * 0.03)
+    // temperature against the surroundings
+    const rel = around.data[i] - L
+    const shade = clamp01((smooth(0, 0.12, rel) * 0.75 + smooth(0.5, 0.28, L) * 0.55) * intent.shadowViolet * 1.4)
+    const lit = clamp01((smooth(0, 0.1, -rel) * 0.6 + smooth(0.68, 0.92, L) * 0.6) * warm * 1.6)
+    // a colour with little chroma takes the tint's hue outright; a strong one turns toward it
+    const own = smooth(0.012, 0.05, C)
+    h = turn(h, coolH, shade * (1.55 - 0.6 * own))
+    h = turn(h, lightH, lit * (0.7 - 0.3 * own))
+    C2 = C2 + (Math.max(C2, 0.085) - C2) * shade
+    C2 = C2 + (Math.max(C2, 0.055) - C2) * lit
+    out[i] = L2
+    out[i + 1] = C2 * Math.cos(h)
+    out[i + 2] = C2 * Math.sin(h)
+  }
+  return { w: img.w, h: img.h, data: out }
+}
+
+/** smooth maximum of x and m, with a knee of width k */
+function smax(x: number, m: number, k: number): number {
+  const d = x - m
+  return 0.5 * (x + m + Math.sqrt(d * d + k * k))
+}
+
+/** turn hue h toward target by up to amount radians, along the shorter way round */
+function turn(h: number, target: number, amount: number): number {
+  let d = target - h
+  while (d > Math.PI) d -= 2 * Math.PI
+  while (d < -Math.PI) d += 2 * Math.PI
+  const m = Math.min(Math.abs(d), Math.max(0, amount))
+  return h + Math.sign(d) * m
+}
+
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x
+}
+
+function smooth(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+  return t * t * (3 - 2 * t)
+}
+
+export interface PlanState {
+  /** index into the passes; PASS_COUNT and beyond are correction rounds */
+  pass: number
+  strokesInPass: number
+  scans: number
+}
+
+export interface StepBack {
+  /** share of the canvas covered by more than a wash */
+  coverage: number
+  /** mean OKLab distance from the scene (through his manner), softened at the scale he judges by */
+  error: number
+}
+
+const TILE = 32
+
+/** A painting in progress: the log, a working canvas replayed from it, and the planner state. */
+export class PaintJob {
+  readonly log: LogWriter
+  readonly canvas: PaintCanvas
+  target: Target
+  intent: Intent
+  state: PlanState
+  private book: RecipeBook
+  private random: () => number
+  private lab: Float32Array
+  private lin: Float32Array
+  private dirty: Uint8Array
+  private tilesX: number
+  private tilesY: number
+  private queue: number[] = []
+  private queueSpec: PassSpec | null = null
+  private spare: number | null = null
+  /** cells of the current scan's grid already crossed by one of its strokes */
+  private covered: Uint8Array = new Uint8Array(0)
+  private coverG = 1
+  private coverW = 1
+
+  constructor(log: LogWriter, canvas: PaintCanvas, target: Target, intent: Intent, state: PlanState, chunkSeed: number) {
+    this.log = log
+    this.canvas = canvas
+    this.target = target
+    this.intent = intent
+    this.state = state
+    this.book = new RecipeBook(intent.palette)
+    this.random = rng((intent.seed * 7919) ^ chunkSeed)
+    if (canvas.w !== target.w || canvas.h !== target.h) throw new Error("target and canvas sizes differ")
+    this.lab = new Float32Array(canvas.w * canvas.h * 3)
+    this.lin = new Float32Array(canvas.w * canvas.h * 3)
+    this.tilesX = Math.ceil(canvas.w / TILE)
+    this.tilesY = Math.ceil(canvas.h / TILE)
+    this.dirty = new Uint8Array(this.tilesX * this.tilesY).fill(1)
+  }
+
+  /** Start a sitting. Paint from earlier days is drier and takes new paint on top. */
+  session(day: number, minute: number) {
+    this.log.session(day, minute)
+    this.canvas.day = day
+  }
+
+  get done(): boolean {
+    return this.state.pass >= PASS_COUNT
+  }
+
+  /** Return to a finished lay-out for another round of corrections against today's scene. */
+  reopen() {
+    if (this.state.pass < PASS_COUNT) return
+    this.state = { pass: PASS_COUNT, strokesInPass: 0, scans: 0 }
+    this.queue = []
+  }
+
+  private spec(): PassSpec | null {
+    if (this.state.pass < PASS_COUNT) return PASS_SPECS[this.state.pass]
+    if (this.state.pass === PASS_COUNT) return CORRECTIONS
+    return null
+  }
+
+  /**
+   * Paint up to maxStrokes strokes. Returns how many were painted, the sim seconds they took,
+   * and whether the plan for this canvas has run out.
+   */
+  paint(maxStrokes: number): { strokes: number; seconds: number; finished: boolean } {
+    let strokes = 0
+    let seconds = 0
+    while (strokes < maxStrokes) {
+      const spec = this.spec()
+      if (!spec) break
+      const cells = this.cellCount(spec)
+      if (this.state.strokesInPass >= cells * spec.budget) {
+        this.advance()
+        continue
+      }
+      if (this.queueSpec !== spec || this.queue.length === 0) {
+        if (this.state.scans >= spec.scans) {
+          this.advance()
+          continue
+        }
+        if (this.state.strokesInPass === 0 && this.state.scans === 0) this.log.pass(spec.pass)
+        this.queue = this.scan(spec)
+        this.queueSpec = spec
+        this.coverG = this.cellSize(spec)
+        this.coverW = Math.ceil(this.canvas.w / this.coverG)
+        this.covered = new Uint8Array(this.coverW * Math.ceil(this.canvas.h / this.coverG))
+        this.state.scans++
+        if (this.queue.length === 0) continue
+      }
+      const p = this.queue.pop()!
+      // A long stroke already laid across this cell in this round: usually leave it alone, so
+      // marks keep their length instead of being buried under their neighbours.
+      const cell = Math.floor((p % this.canvas.w) / this.coverG) + Math.floor(p / this.canvas.w / this.coverG) * this.coverW
+      if (this.covered[cell] && this.random() < 0.8) continue
+      const r = this.strokeAt(p, spec)
+      if (r) {
+        strokes++
+        seconds += spec.seconds + r.mixed * 25
+        this.state.strokesInPass++
+      }
+    }
+    return { strokes, seconds, finished: this.state.pass >= PASS_COUNT }
+  }
+
+  private advance() {
+    this.state = { pass: this.state.pass + 1, strokesInPass: 0, scans: 0 }
+    this.queue = []
+    this.queueSpec = null
+  }
+
+  private widthScale(): number {
+    return 0.85 + 0.4 * this.intent.looseness
+  }
+
+  private cellCount(spec: PassSpec): number {
+    const g = this.cellSize(spec)
+    return Math.ceil(this.canvas.w / g) * Math.ceil(this.canvas.h / g)
+  }
+
+  private cellSize(spec: PassSpec): number {
+    return Math.max(2, Math.round(spec.width * this.widthScale() * this.canvas.scale * spec.grid))
+  }
+
+  /** Bring the cached colour of the canvas up to date where strokes have landed. */
+  private refresh() {
+    const { canvas, lab, lin } = this
+    const W = canvas.w
+    for (let ty = 0; ty < this.tilesY; ty++) {
+      for (let tx = 0; tx < this.tilesX; tx++) {
+        const t = ty * this.tilesX + tx
+        if (!this.dirty[t]) continue
+        this.dirty[t] = 0
+        const rect: Rect = { x0: tx * TILE, y0: ty * TILE, x1: Math.min(W, tx * TILE + TILE), y1: Math.min(canvas.h, ty * TILE + TILE) }
+        canvas.colourLinear(lin, rect)
+        for (let y = rect.y0; y < rect.y1; y++)
+          for (let x = rect.x0; x < rect.x1; x++) {
+            const p = (y * W + x) * 3
+            linearToOklab(lin[p], lin[p + 1], lin[p + 2], lab, p)
+          }
+      }
+    }
+  }
+
+  private markDirty(r: Rect) {
+    const tx0 = Math.max(0, Math.floor(r.x0 / TILE))
+    const ty0 = Math.max(0, Math.floor(r.y0 / TILE))
+    const tx1 = Math.min(this.tilesX - 1, Math.floor((r.x1 - 1) / TILE))
+    const ty1 = Math.min(this.tilesY - 1, Math.floor((r.y1 - 1) / TILE))
+    for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) this.dirty[ty * this.tilesX + tx] = 1
+  }
+
+  /** Cells where the canvas is still wrong, as pixel indices to paint at, in random order. */
+  private scan(spec: PassSpec): number[] {
+    this.refresh()
+    const T = this.target.level(spec.sigma).data
+    const { lab, canvas } = this
+    const W = canvas.w
+    const H = canvas.h
+    const g = this.cellSize(spec)
+    const out: number[] = []
+    const layIn = spec.pass === PASS.layIn
+    for (let cy = 0; cy < H; cy += g) {
+      for (let cx = 0; cx < W; cx += g) {
+        const x1 = Math.min(W, cx + g)
+        const y1 = Math.min(H, cy + g)
+        if (layIn) {
+          // the whole canvas is laid in thinly, to kill the white of the ground
+          const x = Math.min(W - 1, Math.floor(cx + this.random() * (x1 - cx)))
+          const y = Math.min(H - 1, Math.floor(cy + this.random() * (y1 - cy)))
+          out.push(y * W + x)
+          continue
+        }
+        let sum = 0
+        let best = -1
+        let bi = 0
+        for (let y = cy; y < y1; y++)
+          for (let x = cx; x < x1; x++) {
+            const p = (y * W + x) * 3
+            const dL = lab[p] - T[p]
+            const da = lab[p + 1] - T[p + 1]
+            const db = lab[p + 2] - T[p + 2]
+            const d = Math.sqrt(dL * dL * 1.3 + da * da + db * db)
+            sum += d
+            if (d > best) {
+              best = d
+              bi = y * W + x
+            }
+          }
+        const mean = sum / ((x1 - cx) * (y1 - cy))
+        if (mean > spec.threshold) out.push(bi)
+      }
+    }
+    // shuffle
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1))
+      const t = out[i]
+      out[i] = out[j]
+      out[j] = t
+    }
+    return out
+  }
+
+  private gauss(): number {
+    if (this.spare !== null) {
+      const s = this.spare
+      this.spare = null
+      return s
+    }
+    let u = 0
+    let v = 0
+    while (u === 0) u = this.random()
+    while (v === 0) v = this.random()
+    const m = Math.sqrt(-2 * Math.log(u))
+    this.spare = m * Math.sin(2 * Math.PI * v)
+    return m * Math.cos(2 * Math.PI * v)
+  }
+
+  private pick<T>(list: [T, number][]): T {
+    let r = this.random()
+    for (const [v, w] of list) {
+      if (r < w) return v
+      r -= w
+    }
+    return list[list.length - 1][0]
+  }
+
+  /**
+   * The direction (doubled-angle vector) strokes should take here: the form where the scene has
+   * a clear direction at this scale, else the form at a broader scale (the lie of a whole bush or
+   * bank), and only where neither is clear his habitual hand, which wanders across the canvas.
+   */
+  private direction(field: OrientationField, broad: OrientationField, x: number, y: number): [number, number] {
+    const W = this.canvas.w
+    const xi = Math.max(0, Math.min(W - 1, Math.round(x)))
+    const yi = Math.max(0, Math.min(this.canvas.h - 1, Math.round(y)))
+    const p = yi * W + xi
+    const it = this.intent
+    const sc = this.canvas.scale
+    const hand = it.handAngle + (noise2(it.seed, x / (120 * sc), y / (120 * sc)) - 0.5) * 2.2 * (0.3 + it.looseness)
+    const fx2 = broad.data[p * 3]
+    const fy2 = broad.data[p * 3 + 1]
+    const s2 = Math.min(1, broad.data[p * 3 + 2] * 2.2) * (1 - 0.5 * it.handWeight)
+    let vx = s2 * (fx2 * fx2 - fy2 * fy2) + (1 - s2) * Math.cos(2 * hand)
+    let vy = s2 * (2 * fx2 * fy2) + (1 - s2) * Math.sin(2 * hand)
+    const fx = field.data[p * 3]
+    const fy = field.data[p * 3 + 1]
+    const sw = Math.min(1, field.data[p * 3 + 2] * 1.8) * (1 - 0.4 * it.handWeight)
+    vx = sw * (fx * fx - fy * fy) + (1 - sw) * vx
+    vy = sw * (2 * fx * fy) + (1 - sw) * vy
+    const hints = this.target.hints
+    if (hints) {
+      const hw = hints.weight[p]
+      if (hw > 0) {
+        vx = vx * (1 - hw) + hw * Math.cos(2 * hints.angle[p])
+        vy = vy * (1 - hw) + hw * Math.sin(2 * hints.angle[p])
+      }
+    }
+    return [vx, vy]
+  }
+
+  private strokeAt(p: number, spec: PassSpec): { mixed: number } | null {
+    const { canvas, intent } = this
+    const W = canvas.w
+    const sc = canvas.scale
+    const cx = (p % W) + 0.5
+    const cy = Math.floor(p / W) + 0.5
+    const T = this.target.level(spec.sigma).data
+    const field = this.target.field(spec.fieldSigma)
+    const broad = this.target.field(spec.fieldSigma * 3)
+    const L0 = T[p * 3]
+    const a0 = T[p * 3 + 1]
+    const b0 = T[p * 3 + 2]
+
+    // the colour he mixes: what he sees here, broken
+    // Broken colour: most touches are the colour seen there, varied; some are a neighbouring
+    // hue placed beside it (cooler and a little darker, or warmer and a little lighter); a few
+    // are its complement. Side by side they mix in the eye rather than on the palette.
+    const j = spec.jitter * (0.3 + 0.7 * intent.brokenness)
+    let L = L0
+    let C = Math.sqrt(a0 * a0 + b0 * b0)
+    let h = Math.atan2(b0, a0)
+    const roll = this.random()
+    const pc = spec.complement * intent.brokenness
+    const pa = spec.analogous * intent.brokenness
+    let complement = false
+    if (roll < pc && C > 0.03) {
+      // a complement only vibrates at the same value and a low chroma; louder, it is a spot
+      complement = true
+      h += Math.PI + this.gauss() * 0.3
+      C = C * 0.3 + 0.02
+      L += this.gauss() * 0.012
+    } else if (roll < pc + pa) {
+      const side = this.random() < 0.5 ? -1 : 1
+      h += side * (0.42 + 0.3 * this.random())
+      L += side * 0.035 * (0.5 + this.random())
+      C = Math.max(0.03, C * (1.05 + 0.15 * this.random()))
+    } else {
+      h += this.gauss() * 0.12 * j
+      L += this.gauss() * 0.03 * j
+      C = Math.max(0, C * (1 + this.gauss() * 0.2 * j))
+    }
+    // Touches of different hues side by side grey each other a little in the eye, so each one is
+    // mixed a little purer than the colour it has to make.
+    if (spec.pass !== PASS.layIn && !complement) C *= 1 + 0.25 * intent.brokenness * Math.min(1, spec.analogous * 2)
+    L = Math.max(0.2, Math.min(0.985, L))
+    const recipe = this.book.match(L, C * Math.cos(h), C * Math.sin(h))
+
+    // its shape: follow the direction field both ways from the cell, stopping where the scene
+    // turns a different colour (Hertzmann's rule: stop when the stroke would make it worse)
+    const width = spec.width * this.widthScale() * (0.85 + 0.3 * this.random())
+    const len = (spec.len[0] + (spec.len[1] - spec.len[0]) * this.random()) * (0.8 + 0.5 * intent.looseness)
+    const step = Math.max(1.5, width * 0.45) * sc
+    const steps = Math.max(1, Math.round((len * sc) / 2 / step))
+    let [vx, vy] = this.direction(field, broad, cx, cy)
+    let ang = 0.5 * Math.atan2(vy, vx) + this.gauss() * spec.anglePlay * (0.5 + intent.looseness)
+    let dx = Math.cos(ang)
+    let dy = Math.sin(ang)
+    if (this.random() < 0.5) {
+      dx = -dx
+      dy = -dy
+    }
+    const lab = this.lab
+    const minSteps = Math.max(1, Math.round(steps * 0.35))
+    const trace = (sx: number, sy: number, tx: number, ty: number): [number, number][] => {
+      const pts: [number, number][] = []
+      let x = sx
+      let y = sy
+      let ddx = tx
+      let ddy = ty
+      for (let i = 0; i < steps; i++) {
+        const nx = x + ddx * step
+        const ny = y + ddy * step
+        if (nx < -2 || ny < -2 || nx > W + 2 || ny > canvas.h + 2) break
+        const xi = Math.max(0, Math.min(W - 1, Math.round(nx)))
+        const yi = Math.max(0, Math.min(canvas.h - 1, Math.round(ny)))
+        const q = (yi * W + xi) * 3
+        if (i >= minSteps) {
+          const dT = dist(T[q], T[q + 1], T[q + 2], L0, a0, b0)
+          const dC = dist(T[q], T[q + 1], T[q + 2], lab[q], lab[q + 1], lab[q + 2])
+          if (dT > Math.max(0.06, dC)) break
+        }
+        x = nx
+        y = ny
+        pts.push([x, y])
+        const [ux, uy] = this.direction(field, broad, x, y)
+        ang = 0.5 * Math.atan2(uy, ux)
+        let ex = Math.cos(ang)
+        let ey = Math.sin(ang)
+        if (ex * ddx + ey * ddy < 0) {
+          ex = -ex
+          ey = -ey
+        }
+        // a hand does not turn on a pin: keep most of the heading
+        const mx = ddx * 0.65 + ex * 0.35
+        const my = ddy * 0.65 + ey * 0.35
+        const ml = Math.sqrt(mx * mx + my * my) || 1
+        ddx = mx / ml
+        ddy = my / ml
+      }
+      return pts
+    }
+    const fwd = trace(cx, cy, dx, dy)
+    const back = trace(cx, cy, -dx, -dy)
+    const pts: [number, number][] = [...back.reverse(), [cx, cy], ...fwd]
+    let p0 = pts[0]
+    let p2 = pts[pts.length - 1]
+    if (pts.length < 2) {
+      p0 = [cx - dx * step * 0.5, cy - dy * step * 0.5]
+      p2 = [cx + dx * step * 0.5, cy + dy * step * 0.5]
+    }
+    const pm = pts[Math.floor(pts.length / 2)]
+    const c1x = 2 * pm[0] - 0.5 * (p0[0] + p2[0])
+    const c1y = 2 * pm[1] - 0.5 * (p0[1] + p2[1])
+
+    // paint and pressure: thick in the lights, thinner in the shadows
+    const light = smooth(0.7, 0.9, L)
+    let load = lerpRange(spec.load, this.random())
+    const thin = lerpRange(spec.thin, this.random())
+    let pressure = lerpRange(spec.pressure, this.random())
+    if (spec.pass !== PASS.layIn) {
+      load = Math.min(255, load + light * intent.impasto * 70)
+      pressure = Math.max(60, pressure - light * intent.impasto * 50)
+    }
+    let tool = this.pick(spec.tools)
+    if (spec.pass === PASS.masses && light > 0.5 && this.random() < intent.impasto * 0.04) tool = TOOL.knife
+
+    const before = this.log.pileParts.length
+    const pile = this.log.pile(recipe.parts)
+    let mixed = 0
+    if (pile >= canvas.piles.length) {
+      canvas.addPile(recipe.parts)
+      mixed = this.log.pileParts.length - before
+    }
+    const inv = 1 / sc
+    const s: Stroke = quantise({
+      tool,
+      x0: clampC(p0[0] * inv, canvas.canonW),
+      y0: clampC(p0[1] * inv, canvas.canonH),
+      x1: clampC(c1x * inv, canvas.canonW),
+      y1: clampC(c1y * inv, canvas.canonH),
+      x2: clampC(p2[0] * inv, canvas.canonW),
+      y2: clampC(p2[1] * inv, canvas.canonH),
+      width,
+      pile,
+      load,
+      thin,
+      pressure,
+      seed: Math.floor(this.random() * 65536),
+    })
+    const r = canvas.applyStroke(s)
+    this.log.stroke(s)
+    if (r) this.markDirty(r)
+    this.markCovered(p0, [c1x, c1y], p2, width * sc * 0.35)
+    return { mixed }
+  }
+
+  private markCovered(a: [number, number], b: [number, number], c: [number, number], radius: number) {
+    const g = this.coverG
+    const rows = this.covered.length / this.coverW
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) + Math.hypot(c[0] - b[0], c[1] - b[1])
+    const n = Math.max(1, Math.ceil(len / (g * 0.5)))
+    for (let i = 0; i <= n; i++) {
+      const t = i / n
+      const mt = 1 - t
+      const x = mt * mt * a[0] + 2 * mt * t * b[0] + t * t * c[0]
+      const y = mt * mt * a[1] + 2 * mt * t * b[1] + t * t * c[1]
+      const gx0 = Math.max(0, Math.floor((x - radius) / g))
+      const gx1 = Math.min(this.coverW - 1, Math.floor((x + radius) / g))
+      const gy0 = Math.max(0, Math.floor((y - radius) / g))
+      const gy1 = Math.min(rows - 1, Math.floor((y + radius) / g))
+      for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) this.covered[gy * this.coverW + gx] = 1
+    }
+  }
+
+  /** Step back from the easel: how covered is the canvas, and how far is it from what he sees. */
+  stepBack(): StepBack {
+    this.refresh()
+    const { canvas, lab } = this
+    const n = canvas.w * canvas.h
+    const sigma = 3
+    const C = blurLab({ w: canvas.w, h: canvas.h, data: lab }, sigma * canvas.scale).data
+    const T = this.target.level(sigma).data
+    let err = 0
+    for (let i = 0; i < n; i++) err += dist(C[i * 3], C[i * 3 + 1], C[i * 3 + 2], T[i * 3], T[i * 3 + 1], T[i * 3 + 2])
+    return { coverage: 1 - canvas.bareFraction(), error: err / n }
+  }
+}
+
+function dist(L1: number, a1: number, b1: number, L2: number, a2: number, b2: number): number {
+  const dL = L1 - L2
+  const da = a1 - a2
+  const db = b1 - b2
+  return Math.sqrt(dL * dL * 1.3 + da * da + db * db)
+}
+
+function lerpRange(r: [number, number], t: number): number {
+  return r[0] + (r[1] - r[0]) * t
+}
+
+function clampC(v: number, max: number): number {
+  return v < 0 ? 0 : v > max ? max : v
+}
+
+void NP
