@@ -1,0 +1,10 @@
+# Anchored on purpose: an unanchored "data" or "tests" also drops app/data.
+/.env
+/.env.*
+!/.env.example
+/node_modules
+/.next
+/.data
+/.scratch
+/.venv
+/tests
