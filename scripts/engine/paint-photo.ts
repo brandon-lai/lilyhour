@@ -48,7 +48,9 @@ async function main() {
         .jpeg({ quality: 92, mozjpeg: true }).toFile(path.join(PHOTOS, `${id}.jpg`))
     }
     const crop = await sharp(path.join(PHOTOS, `${id}.jpg`)).resize(W, H).removeAlpha().raw().toBuffer()
-    const intent: Intent = { ...DEFAULT_INTENT, seed: 1000 + n, ...overrides }
+    // the seed belongs to the photo, so any subset of the set reproduces the same paintings
+    const at = TEST_SET.indexOf(id)
+    const intent: Intent = { ...DEFAULT_INTENT, seed: 1000 + (at >= 0 ? at : TEST_SET.length + n), ...overrides }
     const t0 = performance.now()
     const target = new Target({ w: W, h: H, data: crop, channels: 3 }, W, H, SCALE, intent)
     const log = new LogWriter({ version: 1, canonW: W, canonH: H, seed: intent.seed })
