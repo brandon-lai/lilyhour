@@ -53,7 +53,9 @@ export function doingLine(act: Act, s: Pick<WorldState, "place" | "awake">, canv
       return `He is asleep. He will be up at about ${hhmm(wakeMinute(day))}.`
     }
     case "walk":
-      return `He is walking to ${where}.`
+      // The world's walks take him from one place to another. A walk he chooses is always a turn
+      // round the pond, where he already is (the world's validate sends every chosen walk there).
+      return act.mind === "world" ? `He is walking to ${where}.` : "He is taking a turn round the pond."
     case "look": {
       if (act.target === "studio") return "He is in the studio, looking over the canvases."
       const m = motifName(act.target)
