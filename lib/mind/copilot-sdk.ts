@@ -14,9 +14,16 @@ interface Held {
 const KEY = Symbol.for("lilyhour.copilot")
 type G = typeof globalThis & { [KEY]?: Held }
 
+/**
+ * Set when a script runs under a Copilot CLI (as when an agent runs it): they would point the
+ * runtime at that CLI's own install and session store. Lilyhour's runtime is its own.
+ */
+const INHERITED = ["COPILOT_CLI_PATH", "COPILOT_CLI", "COPILOT_HOME", "COPILOT_AGENT_SESSION_ID", "COPILOT_SKILLS_DIRS", "COPILOT_CLI_RESOLVED_DIST_DIR", "COPILOT_CLI_BINARY_VERSION"]
+
 function held(opts: { token?: string; baseDirectory: string }): Held {
   const g = globalThis as G
   if (g[KEY]) return g[KEY]
+  for (const k of INHERITED) delete process.env[k]
   const client = new CopilotClient({
     // "empty": no skills, memory or cross-session store; this is not a coding agent
     mode: "empty",

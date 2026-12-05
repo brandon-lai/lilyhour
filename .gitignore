@@ -43,3 +43,5 @@ next-env.d.ts
 /.scratch/
 /.venv/
 __pycache__/
+
+supabase/.temp
