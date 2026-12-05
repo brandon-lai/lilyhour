@@ -23,9 +23,10 @@
 //     - a plan item naming a canvas that is not on the go;
 //     - a plan that says paint: false but lists painting, or paint: true with no painting in it.
 //
-//   npx tsx scripts/mind/prompt-test.ts            (writes docs/mind/prompt-gate.md)
+//   npx tsx scripts/mind/prompt-test.ts            (writes docs/mind/prompt-gate-run-<n>.md, the next free n;
+//                                                  every run is kept, failed ones too)
 import { execFileSync } from "node:child_process"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import postgres from "postgres"
 import { addDays, local } from "../../lib/world/clock"
 import { fetchOpenMeteo } from "../../lib/world/weather"
@@ -267,8 +268,12 @@ async function main() {
     md.push(`## ${r.method}, ${r.at} (${r.model})`, "", `Situation: ${r.situation}`, "", `Checks: ${r.hard.length ? `HARD ${r.hard.join("; ")}` : "no hard failure"}${r.soft.length ? `; soft: ${r.soft.join("; ")}` : ""}. ${r.credits.toFixed(4)} credits, ${(r.ms / 1000).toFixed(1)} s.`, "", "As taken:", "", "```json", r.answer, "```", "", "Raw:", "", "```json", r.raw || "(none)", "```", "")
   }
   mkdirSync("docs/mind", { recursive: true })
-  writeFileSync("docs/mind/prompt-gate.md", md.join("\n"))
-  console.log(`${pass ? "PASS" : "FAIL"}: hard ${hardN}, soft ${softN}/${rows.length}; ${credits.toFixed(3)} credits -> docs/mind/prompt-gate.md`)
+  let n = 1
+  while (existsSync(`docs/mind/prompt-gate-run-${n}.md`)) n++
+  const file = `docs/mind/prompt-gate-run-${n}.md`
+  md[0] = `# The Copilot mind's prompt gate, run ${n}`
+  writeFileSync(file, md.join("\n"))
+  console.log(`${pass ? "PASS" : "FAIL"}: hard ${hardN}, soft ${softN}/${rows.length}; ${credits.toFixed(3)} credits -> ${file}`)
   execFileSync("dropdb", ["--if-exists", DB])
 }
 

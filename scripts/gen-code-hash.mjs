@@ -9,6 +9,10 @@ import path from "node:path"
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const OUT = "lib/sim/code-hash.generated.ts"
 const ROOTS = ["lib/engine", "lib/world", "lib/mind", "lib/sim", "app/api/tick", "supabase/migrations"]
+// The archive's timelapse player: the tick never imports it, so changing it changes how the site
+// plays a painting back, not how he lives. (Its replay is checked against the stored hashes by
+// scripts/sim/verify-archive.ts, and it uses the engine's canvas code, which is hashed.)
+const NOT_WORLD = new Set(["lib/engine/timelapse.ts"])
 
 function walk(rel) {
   const abs = path.join(root, rel)
@@ -19,7 +23,7 @@ function walk(rel) {
 
 export function codeHash() {
   const h = createHash("sha256")
-  for (const f of ROOTS.flatMap(walk).filter((f) => f !== OUT && /\.(ts|tsx|sql|json)$/.test(f))) {
+  for (const f of ROOTS.flatMap(walk).filter((f) => f !== OUT && !NOT_WORLD.has(f) && /\.(ts|tsx|sql|json)$/.test(f))) {
     h.update(f).update("\0").update(readFileSync(path.join(root, f))).update("\0")
   }
   return h.digest("hex").slice(0, 16)

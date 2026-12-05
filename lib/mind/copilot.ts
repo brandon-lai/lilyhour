@@ -156,6 +156,34 @@ const num = (minimum: number, maximum: number) => ({ type: "number", minimum, ma
 const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false })
 const nullable = (s: Record<string, unknown>) => ({ anyOf: [s, { type: "null" }] })
 
+/**
+ * The schema as the API will take it. Anthropic's structured outputs (behind Copilot) refuse numeric
+ * bounds and array sizes other than minItems 0 or 1, and document string lengths as unsupported:
+ * the prompt gate's first run failed 22 of 23 calls on exactly this. The bounds go to the model as
+ * words in the description; the checks after parsing (clamp, words, slice) are what enforce them.
+ */
+export function portable(s: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const said: string[] = []
+  if (typeof s.minimum === "number" && typeof s.maximum === "number") said.push(`from ${s.minimum} to ${s.maximum}`)
+  else if (typeof s.minimum === "number") said.push(`at least ${s.minimum}`)
+  else if (typeof s.maximum === "number") said.push(`at most ${s.maximum}`)
+  for (const [k, v] of Object.entries(s)) {
+    if (k === "properties") out[k] = Object.fromEntries(Object.entries(v as Record<string, Record<string, unknown>>).map(([name, p]) => [name, portable(p)]))
+    else if (k === "items") out[k] = portable(v as Record<string, unknown>)
+    else if (k === "anyOf") out[k] = (v as Record<string, unknown>[]).map(portable)
+    else if (k === "minimum" || k === "maximum" || k === "exclusiveMinimum" || k === "exclusiveMaximum" || k === "multipleOf" || k === "minLength") continue
+    else if (k === "maxLength") said.push(`at most ${v} characters`)
+    else if (k === "maxItems") said.push(`at most ${v} items`)
+    else if (k === "minItems") {
+      if (v === 0 || v === 1) out[k] = v
+      else said.push(`at least ${v} items`)
+    } else out[k] = v
+  }
+  if (said.length) out.description = [s.description, said.join(", ")].filter(Boolean).join("; ")
+  return out
+}
+
 function parse(text: string): Record<string, unknown> {
   const t = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "")
   const v = JSON.parse(t)
@@ -234,7 +262,7 @@ export class CopilotMind implements Mind {
 
   private async ask(method: string, maxWords: number, prompt: string, schema: Record<string, unknown>, images?: string[]): Promise<Record<string, unknown>> {
     const t0 = Date.now()
-    const r = await this.t.ask({ model: this.model, system: SYSTEM(maxWords), prompt, schema, images, timeoutMs: TIMEOUT_MS })
+    const r = await this.t.ask({ model: this.model, system: SYSTEM(maxWords), prompt, schema: portable(schema), images, timeoutMs: TIMEOUT_MS })
     this.total += r.credits
     this.calls.push({ method, model: this.model, credits: r.credits, inputTokens: r.inputTokens, outputTokens: r.outputTokens, estimated: r.estimated, ms: Date.now() - t0 })
     return parse(r.text)
