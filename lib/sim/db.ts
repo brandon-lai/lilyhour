@@ -12,6 +12,12 @@ export function db(): Sql {
     g.__lilyhourSql = postgres(process.env.DATABASE_URL, {
       // Supabase's transaction pooler (6543) cannot hold prepared statements
       prepare: false,
+      // Nor can it take a query pipelined onto a busy connection outside a transaction: Supavisor
+      // hands the backend back after each query, and the pipelined one never answers. postgres.js
+      // pipelines whenever more queries are in flight than connections (the night's day summary
+      // reads five at once on three), so a query waits for a free connection instead. Local
+      // Postgres never showed it; found against production on 5 Dec, before his first night live.
+      max_pipeline: 1,
       max: Number(process.env.DATABASE_POOL_MAX ?? 3),
       idle_timeout: 20,
       connect_timeout: 10,
