@@ -33,6 +33,7 @@
     "@types/node": "20.19.43",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "culori": "4.0.2",
     "eslint": "10.16.0",
     "eslint-config-next": "16.4.6",
     "prettier": "3.10.2",
