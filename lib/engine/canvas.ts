@@ -21,7 +21,7 @@ const LOAD_MAX = 9
 /** How much of the film underneath joins the mix when new paint lands on it. */
 const MIX_DEPTH = 1.1
 // most of what a loaded brush lays down is its own paint; the rest is what it dragged along
-const PICKUP_MAX = 0.3
+const PICKUP_MAX = 0.4
 const THICK_CAP = 40
 /** Weave thread spacing in canonical pixels. */
 const WEAVE_PERIOD = 3.1
@@ -38,15 +38,19 @@ interface ToolSpec {
   dry: number
 }
 
+// Revision 1 (after blind test round 1, where judges saw "uniform, flat, hard-edged capsule
+// strokes" with "no bristle texture"): edges are softer and frayed by the outer bristles, there
+// are about as many bristle bands as canonical pixels of width, their loads vary more, and the
+// brush runs dry sooner, so marks thin and break up toward their ends.
 const TOOLS: ToolSpec[] = [
-  // flat: square-ended, crisp, streaky
-  { roundCap: false, soft: 0.09, taperIn: 1, taperOut: 0.92, bristles: 0.62, streak: 0.55, edgeNoise: 0.16, ridge: 0.35, dry: 0.5 },
+  // flat: square-ended, streaky
+  { roundCap: false, soft: 0.2, taperIn: 1, taperOut: 0.9, bristles: 1.05, streak: 0.62, edgeNoise: 0.2, ridge: 0.35, dry: 0.6 },
   // filbert: rounded tip, softer
-  { roundCap: true, soft: 0.13, taperIn: 0.78, taperOut: 0.8, bristles: 0.55, streak: 0.42, edgeNoise: 0.14, ridge: 0.28, dry: 0.45 },
+  { roundCap: true, soft: 0.26, taperIn: 0.75, taperOut: 0.75, bristles: 0.95, streak: 0.55, edgeNoise: 0.18, ridge: 0.28, dry: 0.55 },
   // round: pointed both ends
-  { roundCap: true, soft: 0.2, taperIn: 0.45, taperOut: 0.35, bristles: 0.75, streak: 0.3, edgeNoise: 0.1, ridge: 0.2, dry: 0.35 },
+  { roundCap: true, soft: 0.3, taperIn: 0.42, taperOut: 0.32, bristles: 1.15, streak: 0.45, edgeNoise: 0.14, ridge: 0.2, dry: 0.45 },
   // palette knife: sharp, flat, few streaks, ridges at the edges
-  { roundCap: false, soft: 0.05, taperIn: 1, taperOut: 1, bristles: 0.25, streak: 0.12, edgeNoise: 0.06, ridge: 0.7, dry: 0.15 },
+  { roundCap: false, soft: 0.07, taperIn: 1, taperOut: 1, bristles: 0.25, streak: 0.12, edgeNoise: 0.08, ridge: 0.7, dry: 0.15 },
   // scraping with the knife
   { roundCap: false, soft: 0.08, taperIn: 1, taperOut: 1, bristles: 0.25, streak: 0.25, edgeNoise: 0.06, ridge: 0, dry: 0 },
 ]
@@ -203,19 +207,32 @@ export class PaintCanvas {
     const seed = s.seed
     const widthC = s.width
     let nb = Math.round(widthC * spec.bristles)
-    nb = nb < 3 ? 3 : nb > 62 ? 62 : nb
+    nb = nb < 4 ? 4 : nb > 62 ? 62 : nb
     const loadF = s.load / 255
-    const reach = (loadF * 190 + 30) / Math.max(1, Lc)
+    // a full brush lays paint for about 150 canonical px before it starts to drag dry
+    const reach = (loadF * 130 + 22) / Math.max(1, Lc)
     for (let j = 0; j <= nb; j++) {
       const r1 = unit(hash2(seed, j * 2 + 1))
       const r2 = unit(hash2(seed, j * 2 + 2))
-      this.bl[j] = 1 - spec.streak * r1 * r1
-      this.be[j] = reach * (1 - spec.dry * r2)
+      // bristles clump into bands of about three, so streaks come at two widths
+      const r3 = unit(hash2(seed ^ 0x5bd1, (j / 3) | 0))
+      const f = 0.55 * r1 + 0.45 * r3
+      // and now and then a band carries almost nothing, leaving a furrow the colour below shows through
+      this.bl[j] = (1 - spec.streak * f * Math.sqrt(f)) * (r3 > 0.86 ? 0.3 : 1)
+      this.be[j] = reach * (1 - spec.dry * (0.6 * r2 + 0.4 * r3))
     }
     const units = loadF * LOAD_MAX
+    // How much the paint stands up as relief: a full brush of stiff paint laid on lightly keeps its
+    // furrows and ridges; a lightly loaded, thinned or firmly pressed one settles nearly flat. (Revision 1: every stroke used
+    // to leave the same relief, so the raking light gave the whole canvas one even texture, where
+    // the museum works are smooth in their quiet passages and textured in their worked ones.)
+    const pr = s.pressure / 255
+    const body = 0.1 + 1.6 * loadF * loadF * (1 - 0.8 * (s.thin / 255)) * (1.35 - pr) * (1.35 - pr)
     const thin = s.thin / 255
     // thinned paint (turpentine) carries far less pigment: a wash is a translucent stain
     const pigmentShare = 1 - 0.9 * thin
+    // and it runs a little past the bristles, so a wash closes the gaps between its strokes
+    const bleed = 0.5 * thin * thin
     const pressure = s.pressure / 255
     const day = this.day
     const isScrape = s.tool === TOOL.scrape
@@ -240,7 +257,7 @@ export class PaintCanvas {
           pi = sy * W + sx
           const t = this.thick[pi]
           const wetness = this.wet[pi] === day ? 1 : this.wet[pi] === day - 1 ? 0.2 : 0.06
-          a = 0.14 * wetness * (t < 2.5 ? t / 2.5 : 1) * (0.45 + 0.55 * pressure) * (0.6 + 0.8 * thin)
+          a = 0.18 * wetness * (t < 2.5 ? t / 2.5 : 1) * (0.45 + 0.55 * pressure) * (0.6 + 0.8 * thin)
         }
         if (a > 0 && pi >= 0) {
           const nq = q * (1 - a) + a
@@ -313,11 +330,13 @@ export class PaintCanvas {
         const av = v < 0 ? -v : v
         const ee = beyond / hwu
         const uc = u * Lc
-        const jag = spec.edgeNoise * (noise1(v < 0 ? seedEdgeA : seedEdgeB, uc / 3.2) - 0.5) * 2
+        const side = v < 0 ? seedEdgeA : seedEdgeB
+        // the edge wanders, and frays where the outer bristles end at their own points
+        const jag = spec.edgeNoise * ((noise1(side, uc / 3.2) - 0.5) * 2 + 0.55 * (noise1(side + 1, uc / 0.9) - 0.5))
         let r: number
         if (spec.roundCap) r = ee > 0 ? Math.sqrt(av * av + ee * ee) : av
         else r = ee * 2.6 > av ? ee * 2.6 : av
-        const mask = smoothstep(1, 1 - soft, r + jag)
+        const mask = smoothstep(1, 1 - soft, r + jag - bleed)
         if (mask <= 0) continue
 
         if (isScrape) {
@@ -337,24 +356,36 @@ export class PaintCanvas {
         j = j < 0 ? 0 : j >= nb ? nb - 1 : j
         const fb = bv - j
         const tb = fb < 0 ? 0 : fb > 1 ? 1 : fb * fb * (3 - 2 * fb)
-        const bload = this.bl[j] + (this.bl[j + 1] - this.bl[j]) * tb
+        // the outer bristles splay and carry less, so the sides of a mark are thinner than its body
+        const bload = (this.bl[j] + (this.bl[j + 1] - this.bl[j]) * tb) * (1 - 0.4 * smoothstep(0.55, 1, av))
         const bend = this.be[j] + (this.be[j + 1] - this.be[j]) * tb
-        const runOut = 1 - smoothstep(bend - 0.06, bend + 0.22, u)
+        const runOut = 1 - smoothstep(bend - 0.1, bend + 0.22, u)
         if (runOut <= 0) continue
-        const tex = 0.8 + 0.4 * noise1(seedTex + j * 7919, uc / 4.5)
-        const profile = 1.12 - 0.26 * u + (u < 0.08 ? 0.25 * (1 - u / 0.08) : 0)
+        const tex = 0.68 + 0.64 * noise1(seedTex + j * 7919, uc / 3.5)
+        // a blob where the brush touches down, then the paint thins as it is spent
+        const profile = 1.18 - 0.42 * u + (u < 0.1 ? 0.3 * (1 - u / 0.1) : 0)
         const ridge = 1 + spec.ridge * smoothstep(0.5, 0.92, av) * (1 - smoothstep(0.92, 1.05, r))
         let a = units * profile * bload * runOut * tex * mask * ridge
-        // dry brush: a starved brush only catches the tops of the threads; a turpentine wash
-        // runs down into the weave, so the lay-in leaves no pinholes of bare ground
+        // dry brush: a starved brush only catches the high points of what it drags across: the
+        // tops of the threads through thin paint, the ridges of earlier strokes through thick.
+        // A turpentine wash runs down into the weave, so the lay-in leaves no pinholes of ground.
+        const p = y * W + x
+        const h0 = thick[p]
         const T = weave(fx * invSc, fy * invSc)
+        const wv = 1 / (1 + 0.3 * h0)
+        let up = 0.5
+        if (h0 > 0.5 && x > 0 && y > 0 && x < W - 1 && y < H - 1) {
+          const rr = relief[p] - 0.25 * (relief[p - 1] + relief[p + 1] + relief[p - W] + relief[p + W])
+          up = rr < -2 ? 0 : rr > 2 ? 1 : 0.5 + rr * 0.25
+        }
+        const surface = T * wv + up * (1 - wv)
+        // (Revision 1: how much the brush holds now decides how readily it catches, so a lightly
+        // loaded brush breaks up over the texture instead of laying a flat, even film)
         const rel = a / (units + 1e-9)
-        const grip = smoothstep(0, 0.32, rel * 1.45 + T * 0.62 - 0.5 + thin * 0.7)
+        const grip = smoothstep(0, 0.32, rel * (0.45 + 1.2 * loadF) + surface * 0.62 - 0.5 + thin * 1.5)
         a *= grip
         if (a < 1e-4) continue
-        const p = y * W + x
         const o = p * NP
-        const h0 = thick[p]
 
         // the paint on the brush here: the pile, plus whatever wet paint it has dragged along
         const fu = u * (NU - 1)
@@ -391,7 +422,7 @@ export class PaintCanvas {
         // The brush smooths the wet paint it passes through and leaves its own furrows; dry
         // paint keeps its marks and the new paint sits on them. The knife flattens hardest.
         const flat = (isKnife ? 0.92 : 0.2 + 0.55 * wetness) * mask * (0.55 + 0.45 * pressure)
-        relief[p] = relief[p] * (1 - flat) + ap
+        relief[p] = relief[p] * (1 - flat) + ap * body
         wet[p] = day
       }
     }
@@ -423,7 +454,8 @@ export class PaintCanvas {
     const t = this.thick[p]
     const inv = 1 / this.scale
     const w = weave((x + 0.5) * inv, (y + 0.5) * inv)
-    return this.relief[p] * RELIEF_PER_UNIT + w * WEAVE_RELIEF * (1 - smoothstep(0, 3.2, t))
+    // the weave shows through a film that follows it, and fades as the paint gets thicker
+    return this.relief[p] * RELIEF_PER_UNIT + (w * WEAVE_RELIEF) / (1 + 0.28 * t)
   }
 
   /**
@@ -489,10 +521,10 @@ export class PaintCanvas {
 const GROUND_ONLY = new Float64Array(NP)
 GROUND_ONLY[0] = 1
 
-const RELIEF_PER_UNIT = 0.085
+const RELIEF_PER_UNIT = 0.32
 const GROUND_SHADE_MIN = 0.94
-const WEAVE_RELIEF = 0.55
-export const LIGHT = { x: -0.55, y: -0.62, z: 0.56, relief: 1, diffuse: 0.55, spec: 0.07 }
+const WEAVE_RELIEF = 0.75
+export const LIGHT = { x: -0.55, y: -0.62, z: 0.56, relief: 1, diffuse: 0.66, spec: 0.07 }
 const ll = Math.sqrt(LIGHT.x * LIGHT.x + LIGHT.y * LIGHT.y + LIGHT.z * LIGHT.z)
 const LX = LIGHT.x / ll
 const LY = LIGHT.y / ll

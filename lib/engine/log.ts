@@ -15,15 +15,18 @@
 import { NP } from "./km"
 
 export const MAGIC = 0x4c53484c // "LHSL"
-export const VERSION = 1
+// The version names the engine physics a log replays under, not just its byte layout: a log
+// only reproduces its painting under the canvas it was painted on. 2 = engine revision 1.
+export const VERSION = 2
 export const Q = 32 // coordinates are stored in 1/32 of a canonical pixel
 
 export const TOOLS = ["flat", "filbert", "round", "knife", "scrape"] as const
 export type ToolName = (typeof TOOLS)[number]
 export const TOOL = { flat: 0, filbert: 1, round: 2, knife: 3, scrape: 4 } as const
 
-export const PASSES = ["lay-in", "masses", "broken colour", "accents", "corrections", "signature"] as const
-export const PASS = { layIn: 0, masses: 1, broken: 2, accents: 3, corrections: 4, signature: 5 } as const
+// ids are stored in logs, so a new pass takes a new id rather than renumbering the old ones
+export const PASSES = ["lay-in", "masses", "broken colour", "accents", "corrections", "signature", "touches"] as const
+export const PASS = { layIn: 0, masses: 1, broken: 2, accents: 3, corrections: 4, signature: 5, touches: 6 } as const
 
 export interface Stroke {
   tool: number
@@ -192,7 +195,9 @@ export class LogWriter {
 export function readHeader(bytes: Uint8Array): LogHeader {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (bytes.length < 14 || v.getUint32(0, true) !== MAGIC) throw new Error("not a Lilyhour stroke log")
-  return { version: v.getUint8(4), canonW: v.getUint16(5, true), canonH: v.getUint16(7, true), seed: v.getUint32(9, true) }
+  const version = v.getUint8(4)
+  if (version !== VERSION) throw new Error(`stroke log version ${version} was painted under another engine (this one replays ${VERSION})`)
+  return { version, canonW: v.getUint16(5, true), canonH: v.getUint16(7, true), seed: v.getUint32(9, true) }
 }
 
 export function readLog(bytes: Uint8Array): { header: LogHeader; events: LogEvent[] } {

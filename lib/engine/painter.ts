@@ -5,7 +5,7 @@
 // in the masses, then progressively smaller ones only where the canvas is still wrong. On top
 // of that sit the habits of his manner:
 //   - colour is seen through a manner transform: darks lifted (little or no black), shadows
-//     turned toward blue-violet, lights warmed, colour pushed;
+//     turned cooler (foliage toward blue-green, warm colours toward violet), lights warmed;
 //   - strokes follow the form where the scene has a clear direction and his habitual hand
 //     where it does not;
 //   - colour is broken: neighbouring touches vary in hue and value, with an occasional touch of
@@ -20,7 +20,7 @@ import { PaintCanvas, type Rect } from "./canvas"
 import { LogWriter, PASS, TOOL, quantise, type Stroke } from "./log"
 import { RecipeBook } from "./recipes"
 import { linearToOklab } from "./color"
-import { blurLab, orientation, toLab, type LabImage, type OrientationField, type RGBImage } from "./image"
+import { blurLab, boxBlur, orientation, toLab, type LabImage, type OrientationField, type RGBImage } from "./image"
 import { NP } from "./km"
 import { noise2, rng } from "./math"
 
@@ -29,7 +29,7 @@ export interface Intent {
   warmth: number
   /** 0 tight .. 1 loose: stroke size, angle play, how much detail survives */
   looseness: number
-  /** 0..1: how strongly shadows turn blue-violet */
+  /** 0..1: how strongly shadows turn cool (blue-green in foliage, violet elsewhere) */
   shadowViolet: number
   /** -1 low key .. +1 high key */
   key: number
@@ -56,7 +56,7 @@ export const DEFAULT_INTENT: Intent = {
   brokenness: 0.6,
   impasto: 0.5,
   handAngle: -0.55,
-  handWeight: 0.35,
+  handWeight: 0.2,
   seed: 1,
 }
 
@@ -102,20 +102,27 @@ interface PassSpec {
 
 const PASS_SPECS: PassSpec[] = [
   {
-    pass: PASS.layIn, width: 44, len: [70, 130], sigma: 18, fieldSigma: 24, grid: 0.8, threshold: 0, scans: 1, budget: 1.0,
+    pass: PASS.layIn, width: 44, len: [70, 130], sigma: 18, fieldSigma: 24, grid: 0.8, threshold: 0, scans: 2, budget: 1.4,
     tools: [[TOOL.flat, 1]], load: [100, 150], thin: [150, 215], pressure: [110, 150], jitter: 0.35, complement: 0, analogous: 0, anglePlay: 0.3, seconds: 5,
   },
   {
-    pass: PASS.masses, width: 19, len: [40, 84], sigma: 8, fieldSigma: 12, grid: 0.85, threshold: 0.045, scans: 2, budget: 1.4,
+    pass: PASS.masses, width: 16, len: [34, 72], sigma: 8, fieldSigma: 12, grid: 0.85, threshold: 0.045, scans: 2, budget: 1.4,
     tools: [[TOOL.flat, 0.5], [TOOL.filbert, 0.5]], load: [150, 205], thin: [0, 40], pressure: [130, 185], jitter: 0.6, complement: 0.03, analogous: 0.2, anglePlay: 0.25, seconds: 3.5,
   },
   {
-    pass: PASS.broken, width: 10, len: [22, 48], sigma: 4, fieldSigma: 7, grid: 0.8, threshold: 0.02, scans: 1, budget: 1.2,
-    tools: [[TOOL.filbert, 0.6], [TOOL.flat, 0.25], [TOOL.round, 0.15]], load: [150, 220], thin: [0, 20], pressure: [140, 200], jitter: 1, complement: 0.08, analogous: 0.55, anglePlay: 0.35, seconds: 2.5,
+    pass: PASS.broken, width: 7.5, len: [18, 42], sigma: 4, fieldSigma: 7, grid: 0.8, threshold: 0.02, scans: 1, budget: 1.2,
+    tools: [[TOOL.filbert, 0.6], [TOOL.flat, 0.25], [TOOL.round, 0.15]], load: [110, 200], thin: [0, 20], pressure: [140, 200], jitter: 1, complement: 0.05, analogous: 0.5, anglePlay: 0.45, seconds: 2.5,
+  },
+  // Revision 1: the museum works, seen at the size the judges saw them, are made of many small
+  // marks over the broad ones: their pixel-scale value texture measured 1.45x the engine's.
+  // A last round of small touches, sparse in quiet passages and dense where the scene is busy.
+  {
+    pass: PASS.touches, width: 4.2, len: [9, 28], sigma: 2.5, fieldSigma: 4, grid: 2, threshold: 0.022, scans: 1, budget: 0.8,
+    tools: [[TOOL.round, 0.45], [TOOL.filbert, 0.4], [TOOL.flat, 0.15]], load: [90, 180], thin: [0, 12], pressure: [120, 190], jitter: 0.9, complement: 0.04, analogous: 0.45, anglePlay: 0.4, seconds: 2,
   },
   {
-    pass: PASS.accents, width: 6, len: [10, 26], sigma: 3, fieldSigma: 5, grid: 0.85, threshold: 0.06, scans: 1, budget: 0.35,
-    tools: [[TOOL.round, 0.7], [TOOL.filbert, 0.3]], load: [180, 240], thin: [0, 10], pressure: [140, 200], jitter: 0.7, complement: 0.03, analogous: 0.35, anglePlay: 0.35, seconds: 2.5,
+    pass: PASS.accents, width: 5.5, len: [8, 22], sigma: 3, fieldSigma: 5, grid: 0.85, threshold: 0.075, scans: 1, budget: 0.25,
+    tools: [[TOOL.round, 0.7], [TOOL.filbert, 0.3]], load: [170, 240], thin: [0, 10], pressure: [140, 200], jitter: 0.7, complement: 0.03, analogous: 0.35, anglePlay: 0.35, seconds: 2.5,
   },
 ]
 
@@ -135,6 +142,7 @@ export class Target {
   readonly base: LabImage
   private levels = new Map<number, LabImage>()
   private fields = new Map<number, OrientationField>()
+  private details = new Map<number, Float32Array>()
   hints?: Hints
 
   constructor(img: RGBImage, canonW: number, canonH: number, scale: number, intent: Intent, hints?: Hints) {
@@ -164,72 +172,128 @@ export class Target {
     }
     return f
   }
+
+  /**
+   * How busy the scene is around each working pixel at this scale, 0 (a quiet sky, still water)
+   * to 1 (foliage, flowers, a facade): the detail a σ blur keeps that a 3σ blur loses.
+   */
+  detail(sigmaCanon: number): Float32Array {
+    const k = Math.round(sigmaCanon * 10)
+    let d = this.details.get(k)
+    if (!d) {
+      const a = this.level(sigmaCanon).data
+      const b = this.level(sigmaCanon * 3).data
+      const raw = new Float32Array(this.w * this.h)
+      for (let i = 0; i < raw.length; i++) raw[i] = dist(a[i * 3], a[i * 3 + 1], a[i * 3 + 2], b[i * 3], b[i * 3 + 1], b[i * 3 + 2])
+      const soft = boxBlur(raw, this.w, this.h, 1, sigmaCanon * 2 * this.scale)
+      d = new Float32Array(raw.length)
+      for (let i = 0; i < raw.length; i++) d[i] = smooth(0.012, 0.06, soft[i])
+      this.details.set(k, d)
+    }
+    return d
+  }
 }
 
 /**
  * His manner, as a colour transform from what is there to what he paints. Measured against his
- * own canvases (AIC 1933.1157, Water Lilies, 1906): the values stay close to the motif's, with
- * the darks lifted (no black) and the lights held under white; there are almost no greys; and
- * colour temperature carries the light. A passage darker than its surroundings turns cool, toward
- * blue-violet, and one lighter than its surroundings turns toward the colour of the light. Hue is
- * rotated rather than mixed toward the tint, because mixing a green toward violet in OKLab
- * greys it, and greying is exactly what he did not do.
+ * own canvases (AIC 1933.1157, Water Lilies, 1906): the darks are lifted (no black) and the lights
+ * held well under white, so the values sit closer together than the motif's; there are almost no
+ * greys, but no loud colours either; and colour temperature carries the light. A passage darker
+ * than its surroundings turns cool, toward blue-violet, and one lighter than its surroundings
+ * turns toward the colour of the light. Hue is rotated rather than mixed toward the tint, because
+ * mixing a green toward violet in OKLab greys it, and greying is exactly what he did not do.
+ *
+ * Revision 1 (after blind test round 1): the first version kept the photo's value range and pushed
+ * chroma. Measured on the round 1 images, its paintings had 1.4x the museum works' mean chroma, a
+ * value spread of 0.13 against 0.09 (OKLab L standard deviation), and lights near 0.82 where the
+ * museum works stop near 0.72. Values are now pulled together and chroma is held lower. And the
+ * temperature shift is now added as a vector in OKLab instead of turning each hue toward the
+ * tint: turning "the shorter way round" split hues near the tint's opposite (the olive of
+ * foliage, opposite blue-violet) into teal on one side and magenta on the other, so neighbouring
+ * shadows in one bush came out in clashing colours. A shift moves neighbouring hues together.
  */
 export function manner(img: LabImage, intent: Intent): LabImage {
   const out = new Float32Array(img.data.length)
   const around = blurLab(img, Math.max(img.w, img.h) * 0.05)
   const k = intent.key
-  const lo = 0.27 + 0.04 * k
-  const hi = 0.94
+  const lo = 0.3 + 0.04 * k
+  const hi = 0.88
+  const mid = 0.58 + 0.03 * k
+  const close = 0.8
   const coolH = (272 * Math.PI) / 180
   const lightH = ((intent.warmth >= 0 ? 82 : 240) * Math.PI) / 180
+  const coolA = Math.cos(coolH)
+  const coolB = Math.sin(coolH)
+  const foliageCoolA = Math.cos(FOLIAGE_COOL_H)
+  const foliageCoolB = Math.sin(FOLIAGE_COOL_H)
+  const lightA = Math.cos(lightH)
+  const lightB = Math.sin(lightH)
   const warm = Math.abs(intent.warmth)
-  const g = 1.12 + 0.15 * intent.brokenness
-  const cmax = 0.16
+  const g = 0.92 + 0.1 * intent.brokenness
+  const cmax = 0.105
+  const floor = 0.016
   for (let i = 0; i < img.data.length; i += 3) {
     const L = img.data[i]
     const a = img.data[i + 1]
     const b = img.data[i + 2]
-    // values: soft floor and ceiling, then the key
+    // values: soft floor and ceiling, drawn together, then the key
     let L2 = smax(L, lo, 0.14)
-    L2 = -smax(-L2, -hi, 0.08)
+    L2 = -smax(-L2, -hi, 0.1)
+    L2 = mid + (L2 - mid) * close
     L2 += 0.035 * k * (1 - L2)
-    // colour pushed, and no greys: a floor under the chroma
+    // the strongest colours held back (tanh knee) so the whole canvas keeps one key
     const C = Math.sqrt(a * a + b * b)
-    let h = Math.atan2(b, a)
-    // pushed, but the strongest colours held back (tanh knee) so the whole canvas keeps one key
-    const Cc = cmax * Math.tanh((C * g) / cmax)
-    let C2 = Math.sqrt(Cc * Cc + 0.03 * 0.03)
-    // temperature against the surroundings
+    const s = C > 1e-6 ? (cmax * Math.tanh((C * g) / cmax)) / C : g
+    let a2 = a * s
+    let b2 = b * s
+    // temperature against the surroundings: shadows cooler, toward blue-violet; lights toward
+    // the colour of the light
     const rel = around.data[i] - L
     const shade = clamp01((smooth(0, 0.12, rel) * 0.75 + smooth(0.5, 0.28, L) * 0.55) * intent.shadowViolet * 1.4)
     const lit = clamp01((smooth(0, 0.1, -rel) * 0.6 + smooth(0.68, 0.92, L) * 0.6) * warm * 1.6)
-    // a colour with little chroma takes the tint's hue outright; a strong one turns toward it
-    const own = smooth(0.012, 0.05, C)
-    h = turn(h, coolH, shade * (1.55 - 0.6 * own))
-    h = turn(h, lightH, lit * (0.7 - 0.3 * own))
-    C2 = C2 + (Math.max(C2, 0.085) - C2) * shade
-    C2 = C2 + (Math.max(C2, 0.055) - C2) * lit
+    // Which way "cooler" goes depends on the colour (Revision 1): foliage in shadow turns
+    // blue-green, warm colours turn violet. One blue-violet push for every hue sat nearly opposite
+    // the olive of foliage, cancelled its colour, and left the trees grey-brown ("a bit muddy",
+    // round 1). The weight is smooth in hue, so neighbouring hues still move together, and greys,
+    // whose hue means nothing, take the halfway direction.
+    const hue = Math.atan2(b, a)
+    const fromGreen = Math.abs(wrapAngle(hue - GREEN_H))
+    const greenness = fromGreen < GREEN_HALF ? Math.cos(((fromGreen / GREEN_HALF) * Math.PI) / 2) ** 2 : 0
+    const sure = smooth(0.004, 0.025, C)
+    const coolW = 0.5 + (greenness - 0.5) * sure
+    const coolA2 = coolA + (foliageCoolA - coolA) * coolW
+    const coolB2 = coolB + (foliageCoolB - coolB) * coolW
+    const cl = Math.sqrt(coolA2 * coolA2 + coolB2 * coolB2) || 1
+    a2 += (coolA2 / cl) * 0.045 * shade + lightA * 0.03 * lit
+    b2 += (coolB2 / cl) * 0.045 * shade + lightB * 0.03 * lit
+    // and no dead greys: a soft floor under the chroma
+    const C2 = Math.sqrt(a2 * a2 + b2 * b2)
+    if (C2 > 1e-6) {
+      const f = Math.sqrt(C2 * C2 + floor * floor) / C2
+      a2 *= f
+      b2 *= f
+    }
     out[i] = L2
-    out[i + 1] = C2 * Math.cos(h)
-    out[i + 2] = C2 * Math.sin(h)
+    out[i + 1] = a2
+    out[i + 2] = b2
   }
   return { w: img.w, h: img.h, data: out }
+}
+
+/** OKLab hue (radians) of foliage greens, and how far either side of it a hue counts as green */
+const GREEN_H = (125 * Math.PI) / 180
+const GREEN_HALF = (80 * Math.PI) / 180
+/** the hue foliage turns toward in shadow: blue-green */
+const FOLIAGE_COOL_H = (220 * Math.PI) / 180
+
+function wrapAngle(x: number): number {
+  return Math.atan2(Math.sin(x), Math.cos(x))
 }
 
 /** smooth maximum of x and m, with a knee of width k */
 function smax(x: number, m: number, k: number): number {
   const d = x - m
   return 0.5 * (x + m + Math.sqrt(d * d + k * k))
-}
-
-/** turn hue h toward target by up to amount radians, along the shorter way round */
-function turn(h: number, target: number, amount: number): number {
-  let d = target - h
-  while (d > Math.PI) d -= 2 * Math.PI
-  while (d < -Math.PI) d += 2 * Math.PI
-  const m = Math.min(Math.abs(d), Math.max(0, amount))
-  return h + Math.sign(d) * m
 }
 
 function clamp01(x: number): number {
@@ -351,7 +415,8 @@ export class PaintJob {
       // A long stroke already laid across this cell in this round: usually leave it alone, so
       // marks keep their length instead of being buried under their neighbours.
       const cell = Math.floor((p % this.canvas.w) / this.coverG) + Math.floor(p / this.canvas.w / this.coverG) * this.coverW
-      if (this.covered[cell] && this.random() < 0.8) continue
+      const filling = spec.pass === PASS.layIn && this.state.scans > 1
+      if (!filling && this.covered[cell] && this.random() < 0.8) continue
       const r = this.strokeAt(p, spec)
       if (r) {
         strokes++
@@ -423,6 +488,19 @@ export class PaintJob {
       for (let cx = 0; cx < W; cx += g) {
         const x1 = Math.min(W, cx + g)
         const y1 = Math.min(H, cy + g)
+        if (layIn && this.state.scans > 0) {
+          // then he scrubs the wash into whatever ground still shows between those strokes
+          // (Revision 1: gaps left here stayed bare under everything after, as white specks)
+          let bare = -1
+          for (let y = cy; y < y1 && bare < 0; y++)
+            for (let x = cx; x < x1; x++)
+              if (canvas.thick[y * W + x] < 0.35) {
+                bare = y * W + x
+                break
+              }
+          if (bare >= 0) out.push(bare)
+          continue
+        }
         if (layIn) {
           // the whole canvas is laid in thinly, to kill the white of the ground
           const x = Math.min(W - 1, Math.floor(cx + this.random() * (x1 - cx)))
@@ -496,7 +574,12 @@ export class PaintJob {
     const p = yi * W + xi
     const it = this.intent
     const sc = this.canvas.scale
-    const hand = it.handAngle + (noise2(it.seed, x / (120 * sc), y / (120 * sc)) - 0.5) * 2.2 * (0.3 + it.looseness)
+    // His hand keeps to a few habitual directions, one holding each patch of the canvas, and
+    // wanders within it. (Revision 1: one global diagonal read as "parallel, computer-generated
+    // diagonal dabs" to the round 1 judges.)
+    const fam = noise2(it.seed + 17, x / (170 * sc), y / (170 * sc))
+    const base = fam < 0.4 ? it.handAngle : fam < 0.72 ? it.handAngle + 1.15 : 0.08
+    const hand = base + (noise2(it.seed, x / (110 * sc), y / (110 * sc)) - 0.5) * 1.8 * (0.3 + it.looseness)
     const fx2 = broad.data[p * 3]
     const fy2 = broad.data[p * 3 + 1]
     const s2 = Math.min(1, broad.data[p * 3 + 2] * 2.2) * (1 - 0.5 * it.handWeight)
@@ -531,47 +614,74 @@ export class PaintJob {
     const a0 = T[p * 3 + 1]
     const b0 = T[p * 3 + 2]
 
+    // How busy the scene is here, 0 (a quiet sky, still water) to 1 (foliage, flowers, a facade).
+    // (Revision 1: round 1's paintings were worked the same way all over; his quiet passages are
+    // worked closer to one colour, with fewer and longer marks, and the busy ones are broken up.)
+    const later = spec.pass !== PASS.layIn
+    const busy = later ? this.target.detail(spec.sigma)[p] : 0.5
+    const calm = 0.3 + 1.5 * busy
+    // the last small touches go where there is something to say
+    if (spec.pass === PASS.touches && this.random() > 0.25 + 0.75 * busy) return null
+
     // the colour he mixes: what he sees here, broken
     // Broken colour: most touches are the colour seen there, varied; some are a neighbouring
     // hue placed beside it (cooler and a little darker, or warmer and a little lighter); a few
     // are its complement. Side by side they mix in the eye rather than on the palette.
-    const j = spec.jitter * (0.3 + 0.7 * intent.brokenness)
+    const j = spec.jitter * (0.3 + 0.7 * intent.brokenness) * calm
     let L = L0
     let C = Math.sqrt(a0 * a0 + b0 * b0)
     let h = Math.atan2(b0, a0)
     const roll = this.random()
-    const pc = spec.complement * intent.brokenness
+    // complements belong where the passage is already broken up; alone in a quiet sky, one reads as a slip
+    const pc = spec.complement * intent.brokenness * busy
     const pa = spec.analogous * intent.brokenness
     let complement = false
     if (roll < pc && C > 0.03) {
       // a complement only vibrates at the same value and a low chroma; louder, it is a spot
       complement = true
       h += Math.PI + this.gauss() * 0.3
-      C = C * 0.3 + 0.02
+      C = C * 0.25 + 0.014
       L += this.gauss() * 0.012
     } else if (roll < pc + pa) {
+      // Revision 1: neighbouring touches differ more in value and less in hue. Round 1's
+      // paintings had 1.65x the museum works' hue busyness at stroke scale and less value play.
       const side = this.random() < 0.5 ? -1 : 1
-      h += side * (0.42 + 0.3 * this.random())
-      L += side * 0.035 * (0.5 + this.random())
-      C = Math.max(0.03, C * (1.05 + 0.15 * this.random()))
+      h += side * (0.2 + 0.2 * this.random())
+      L += side * 0.04 * (0.5 + this.random()) * calm
+      C = Math.max(0.025, C * (1 + 0.1 * this.random()))
     } else {
-      h += this.gauss() * 0.12 * j
-      L += this.gauss() * 0.03 * j
-      C = Math.max(0, C * (1 + this.gauss() * 0.2 * j))
+      h += this.gauss() * 0.06 * j
+      L += this.gauss() * 0.04 * j
+      C = Math.max(0, C * (1 + this.gauss() * 0.12 * j))
     }
     // Touches of different hues side by side grey each other a little in the eye, so each one is
     // mixed a little purer than the colour it has to make.
-    if (spec.pass !== PASS.layIn && !complement) C *= 1 + 0.25 * intent.brokenness * Math.min(1, spec.analogous * 2)
+    if (spec.pass !== PASS.layIn && !complement) C *= 1 + 0.1 * intent.brokenness * Math.min(1, spec.analogous * 2)
     L = Math.max(0.2, Math.min(0.985, L))
     const recipe = this.book.match(L, C * Math.cos(h), C * Math.sin(h))
 
+    // Its size: broad where the scene is quiet, smaller where it is busy, and never two quite
+    // alike (Revision 1: round 1's judges saw "evenly sized dabs" everywhere). Some touches are
+    // short dabs; some, in quiet passages, are scumbles: a half-dry brush dragged broadly over the
+    // paint below so that it catches on the ridges and leaves the colour under it showing.
+    const sizeF = later ? 1.45 - 0.65 * busy : 1
+    const scumble = (spec.pass === PASS.masses || spec.pass === PASS.broken) && this.random() < 0.3 * (1 - busy) * (1 - busy)
+    let width = spec.width * this.widthScale() * sizeF * Math.exp(this.gauss() * 0.25)
+    width = Math.max(spec.width * 0.45, Math.min(spec.width * 2.4, width))
+    let len = (spec.len[0] + (spec.len[1] - spec.len[0]) * this.random()) * (0.8 + 0.5 * intent.looseness) * (0.7 + 0.3 * sizeF) * Math.exp(this.gauss() * 0.2)
+    if (scumble) {
+      width *= 1.2
+      len *= 1.25
+    } else if (complement) {
+      width *= 0.75
+      len = width * (1 + 0.8 * this.random())
+    } else if (spec.pass >= PASS.broken && this.random() < 0.06 + 0.22 * busy) len = width * (0.9 + 0.8 * this.random())
+
     // its shape: follow the direction field both ways from the cell, stopping where the scene
     // turns a different colour (Hertzmann's rule: stop when the stroke would make it worse)
-    const width = spec.width * this.widthScale() * (0.85 + 0.3 * this.random())
-    const len = (spec.len[0] + (spec.len[1] - spec.len[0]) * this.random()) * (0.8 + 0.5 * intent.looseness)
     const step = Math.max(1.5, width * 0.45) * sc
     const steps = Math.max(1, Math.round((len * sc) / 2 / step))
-    let [vx, vy] = this.direction(field, broad, cx, cy)
+    const [vx, vy] = this.direction(field, broad, cx, cy)
     let ang = 0.5 * Math.atan2(vy, vx) + this.gauss() * spec.anglePlay * (0.5 + intent.looseness)
     let dx = Math.cos(ang)
     let dy = Math.sin(ang)
@@ -597,7 +707,9 @@ export class PaintJob {
         if (i >= minSteps) {
           const dT = dist(T[q], T[q + 1], T[q + 2], L0, a0, b0)
           const dC = dist(T[q], T[q + 1], T[q + 2], lab[q], lab[q + 1], lab[q + 2])
-          if (dT > Math.max(0.06, dC)) break
+          // (Revision 1: a looser tolerance, so marks run across small changes the way a
+          // painter's do, instead of tracing the photograph's edges)
+          if (dT > Math.max(0.085, dC)) break
         }
         x = nx
         y = ny
@@ -629,8 +741,21 @@ export class PaintJob {
       p2 = [cx + dx * step * 0.5, cy + dy * step * 0.5]
     }
     const pm = pts[Math.floor(pts.length / 2)]
-    const c1x = 2 * pm[0] - 0.5 * (p0[0] + p2[0])
-    const c1y = 2 * pm[1] - 0.5 * (p0[1] + p2[1])
+    let c1x = 2 * pm[0] - 0.5 * (p0[0] + p2[0])
+    let c1y = 2 * pm[1] - 0.5 * (p0[1] + p2[1])
+    // A wrist sweeps a long mark into a curve, but a short touch goes down nearly straight.
+    // (Revision 1: short marks that followed the field closely curled into hooks and swirls.)
+    {
+      const mx = 0.5 * (p0[0] + p2[0])
+      const my = 0.5 * (p0[1] + p2[1])
+      const chord = Math.hypot(p2[0] - p0[0], p2[1] - p0[1])
+      const dev = Math.hypot(c1x - mx, c1y - my)
+      const maxDev = chord * (spec.pass === PASS.layIn || spec.pass === PASS.masses ? 0.5 : 0.18)
+      if (dev > maxDev && dev > 0) {
+        c1x = mx + ((c1x - mx) * maxDev) / dev
+        c1y = my + ((c1y - my) * maxDev) / dev
+      }
+    }
 
     // paint and pressure: thick in the lights, thinner in the shadows
     const light = smooth(0.7, 0.9, L)
@@ -639,10 +764,19 @@ export class PaintJob {
     let pressure = lerpRange(spec.pressure, this.random())
     if (spec.pass !== PASS.layIn) {
       load = Math.min(255, load + light * intent.impasto * 70)
-      pressure = Math.max(60, pressure - light * intent.impasto * 50)
+      // quiet passages are brushed out flat under a firmer hand; busy ones are touched in lightly
+      // and keep their ridges (Revision 1: the relief was the same everywhere)
+      pressure = Math.max(60, Math.min(255, pressure - light * intent.impasto * 50 + (0.5 - busy) * 100))
     }
     let tool = this.pick(spec.tools)
+    // a pointed round makes commas; in a quiet passage he lays the flat of a brush instead
+    if (tool === TOOL.round && busy < 0.35) tool = TOOL.filbert
     if (spec.pass === PASS.masses && light > 0.5 && this.random() < intent.impasto * 0.04) tool = TOOL.knife
+    if (scumble) {
+      tool = TOOL.flat
+      load = 55 + 55 * this.random()
+      pressure = 90 + 45 * this.random()
+    }
 
     const before = this.log.pileParts.length
     const pile = this.log.pile(recipe.parts)

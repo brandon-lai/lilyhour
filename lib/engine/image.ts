@@ -147,7 +147,8 @@ export function orientation(img: LabImage, sigma: number): OrientationField {
     const theta = 0.5 * Math.atan2(2 * b, a - c) + Math.PI / 2
     out[i * 3] = Math.cos(theta)
     out[i * 3 + 1] = Math.sin(theta)
-    out[i * 3 + 2] = coh * Math.min(1, Math.sqrt(tr) * 40)
+    // (a running-sum blur can leave a flat region's trace a hair below zero, and sqrt of that is NaN)
+    out[i * 3 + 2] = coh * Math.min(1, Math.sqrt(tr > 0 ? tr : 0) * 40)
   }
   return { w, h, data: out }
 }

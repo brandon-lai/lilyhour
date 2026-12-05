@@ -1,6 +1,6 @@
 // A test sheet of marks: every tool, wet-in-wet, washes, dry brush, knife and scrape.
 import sharp from "sharp"
-import { LogWriter, TOOL } from "../../lib/engine/log"
+import { LogWriter, TOOL, VERSION } from "../../lib/engine/log"
 import { NP, pigmentIndex } from "../../lib/engine/km"
 import { renderLog } from "../../lib/engine/replay"
 
@@ -12,7 +12,7 @@ function parts(mix: Record<string, number>): number[] {
 
 async function main() {
   const W = 1024, H = 768
-  const log = new LogWriter({ version: 1, canonW: W, canonH: H, seed: 1 })
+  const log = new LogWriter({ version: VERSION, canonW: W, canonH: H, seed: 1 })
   const blue = log.pile(parts({ lead_white: 0.6, cobalt_blue: 0.4 }))
   const yellow = log.pile(parts({ lead_white: 0.5, cadmium_yellow: 0.5 }))
   const green = log.pile(parts({ lead_white: 0.3, viridian: 0.4, cadmium_yellow: 0.3 }))

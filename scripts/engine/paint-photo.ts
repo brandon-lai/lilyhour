@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib"
 import path from "node:path"
 import sharp from "sharp"
 import { PaintCanvas } from "../../lib/engine/canvas"
-import { LogWriter } from "../../lib/engine/log"
+import { LogWriter, VERSION } from "../../lib/engine/log"
 import { DEFAULT_INTENT, PaintJob, Target, type Intent } from "../../lib/engine/painter"
 import { renderLog } from "../../lib/engine/replay"
 
@@ -53,7 +53,7 @@ async function main() {
     const intent: Intent = { ...DEFAULT_INTENT, seed: 1000 + (at >= 0 ? at : TEST_SET.length + n), ...overrides }
     const t0 = performance.now()
     const target = new Target({ w: W, h: H, data: crop, channels: 3 }, W, H, SCALE, intent)
-    const log = new LogWriter({ version: 1, canonW: W, canonH: H, seed: intent.seed })
+    const log = new LogWriter({ version: VERSION, canonW: W, canonH: H, seed: intent.seed })
     const canvas = new PaintCanvas(W, H, SCALE)
     const job = new PaintJob(log, canvas, target, intent, { pass: 0, strokesInPass: 0, scans: 0 }, 1)
     // He works a canvas in sittings of about two and a half hours, as long as one light lasts,
