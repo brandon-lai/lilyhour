@@ -8,9 +8,10 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import postgres from "postgres"
 import { DAILY_CREDIT_CAP, type MindSet } from "../lib/mind"
-import { SimpleMind } from "../lib/mind/simple"
+import { canPaintNow, SimpleMind } from "../lib/mind/simple"
 import type { Mind } from "../lib/mind/types"
 import { local } from "../lib/world/clock"
+import { MOTIFS } from "../lib/world/garden"
 import { health } from "../lib/server/health"
 import { loadWorld, releaseLease, takeLease } from "../lib/sim/store"
 import { tick, type TickOptions } from "../lib/sim/tick"
@@ -162,4 +163,58 @@ test("a step that fails three ticks running is stepped round, not left to hold h
   h = await health(sql, now)
   assert.equal(h.failedInARow, 0)
   assert.equal(h.ok, true)
+})
+
+test("when he gives a canvas up or destroys one, the world carries it out", { skip }, async () => {
+  // These choices are scripted, in a scratch database, only to prove the two verbs work. In his own
+  // world nothing chooses them for him (in 21 rehearsal days and his first live day he chose neither).
+  const simple = new SimpleMind()
+  const chooser: Mind = {
+    name: "simple",
+    plan: (p) => simple.plan(p),
+    intend: (p, motif, view) => simple.intend(p, motif, view),
+    reflect: (p, d) => simple.reflect(p, d),
+    write: (p, d) => simple.write(p, d),
+    spent: () => 0,
+    decide: async (p) => {
+      const given = p.canvases.find((c) => c.status === "abandoned")
+      if (given) return { verb: "destroy", target: `canvas:${given.id}`, minutes: 15, reason: "Better gone.", mind: "simple" }
+      if (canPaintNow(p)) return { verb: "paint", target: `motif:${MOTIFS[0].id}`, minutes: 60, reason: "A new canvas.", mind: "simple" }
+      return simple.decide(p)
+    },
+    judge: async () => ({ verdict: "abandon", words: "It will not come. I am setting it aside.", mind: "simple" }),
+  }
+  const minds: MindSet = { strong: chooser, routine: chooser, simple, label: "simple", capped: false }
+  type Row = { id: number; status: string; image: Buffer | null; log: Buffer | null; ended_day: string | null; strokes: number }
+  const rows = () => sql<Row[]>`select c.id, c.status, c.image, c.log, c.ended_day::text, (select count(*)::int from public.canvas_strokes s where s.canvas_id = c.id) as strokes from public.canvases c order by c.id`
+
+  let now = await simAt()
+  let given: Row | undefined
+  for (let i = 0; i < 96 && !given; i++) {
+    now += H
+    let r = await tick(sql, opts(new Date(now), { minds }))
+    for (let k = 0; k < 20 && r.behind; k++) r = await tick(sql, opts(new Date(now), { minds }))
+    assert.equal(r.ok, true, r.error)
+    given = (await rows()).find((c) => c.status === "abandoned")
+  }
+  assert.ok(given, "he never got to the easel in four days")
+  // an abandoned canvas keeps its image and its whole stroke log, folded into one
+  assert.ok(given.image && given.log && given.ended_day, "the abandoned canvas lost its image or log")
+  assert.equal(given.strokes, 0, "stroke chunks were left behind")
+
+  for (let i = 0; i < 24; i++) {
+    now += H
+    let r = await tick(sql, opts(new Date(now), { minds }))
+    for (let k = 0; k < 20 && r.behind; k++) r = await tick(sql, opts(new Date(now), { minds }))
+    assert.equal(r.ok, true, r.error)
+    if ((await rows()).find((c) => c.id === given!.id)?.status === "destroyed") break
+  }
+  const gone = (await rows()).find((c) => c.id === given!.id)!
+  assert.equal(gone.status, "destroyed")
+  // a destroyed canvas keeps its record and nothing else
+  assert.equal(gone.image, null)
+  assert.equal(gone.log, null)
+  assert.ok(gone.ended_day)
+  const [m] = await sql<{ n: number }[]>`select count(*)::int as n from public.memories where kind = 'action' and text like 'Destroyed %' and canvas_id = ${given.id}`
+  assert.equal(m.n, 1, "he does not remember destroying it")
 })

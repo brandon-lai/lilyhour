@@ -337,7 +337,10 @@ async function complete(ctx: Ctx, act: Act, at: Date, writes: Write[]) {
         })
         s.needs = jolt(s.needs, { frustration: -0.25, satisfaction: -0.05 })
         mem(`Destroyed ${c.title}. ${act.reason}`, 8, "action", -0.5, act.mind, id)
-        ctx.canvases = undefined
+        // Until this step commits, the database still lists the canvas. Dropping the cache let the
+        // next decision reload it and see the canvas still there (a scripted test destroyed it
+        // twice), so the cache drops just this canvas, as the database will once the step commits.
+        ctx.canvases = (await canvases(ctx)).filter((x) => x.id !== id)
         ctx.log(`destroyed canvas ${id} ${c.title}`)
       }
       break
