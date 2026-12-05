@@ -239,7 +239,8 @@ export function Player({
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[14px]">
         <p className="min-w-0 text-text-secondary">{caption}</p>
         <p className="text-muted-foreground tabular-nums">
-          {count(Math.min(painted, total))} of {count(total)} strokes
+          {/* the count describes the picture on screen: the stored painting holds every stroke, even while the replay behind it is still catching up */}
+          {count(showCanvas ? Math.min(painted, total) : total)} of {count(total)} strokes
         </p>
       </div>
       <p aria-live="polite" className="measure min-h-[1.5em] text-[14px] text-muted-foreground">
