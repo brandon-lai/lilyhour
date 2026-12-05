@@ -29,17 +29,24 @@ export interface Exertion {
   outdoors?: boolean
   /** cold or wet out of doors */
   harsh?: number
+  /** 0..1: poor light to work by (dusk, a dark winter sky, the lamp) */
+  dim?: number
 }
 
-/** Rates per hour for each activity. */
+/**
+ * Rates per hour for each activity. Calibrated on the rehearsal: at the first rates a man of
+ * sixty-two ended eight days of six-hour painting days with energy to spare and eyes that never
+ * tired, and his moods were gone within the afternoon. Painting now tires him by late afternoon,
+ * close work in poor light strains his eyes, and a bad day still weighs on him the next morning.
+ */
 const RATES: Record<Exertion["verb"], Partial<Record<keyof Needs, number>>> = {
-  sleep: { energy: 0.13, hunger: 0.015, strain: -0.3 },
-  rest: { energy: 0.07, hunger: 0.05, strain: -0.18, frustration: -0.05 },
+  sleep: { energy: 0.12, hunger: 0.015, strain: -0.3 },
+  rest: { energy: 0.07, hunger: 0.05, strain: -0.16, frustration: -0.04 },
   eat: { energy: 0.06, hunger: -1.4, strain: -0.08, frustration: -0.04, satisfaction: 0.02 },
   walk: { energy: -0.05, hunger: 0.07, strain: -0.04 },
-  look: { energy: -0.02, hunger: 0.05, strain: 0.05 },
-  sketch: { energy: -0.04, hunger: 0.06, strain: 0.07, inspiration: 0.03 },
-  paint: { energy: -0.085, hunger: 0.075, strain: 0.09 },
+  look: { energy: -0.02, hunger: 0.05, strain: 0.06 },
+  sketch: { energy: -0.05, hunger: 0.06, strain: 0.08, inspiration: 0.03 },
+  paint: { energy: -0.12, hunger: 0.075, strain: 0.12 },
   write: { energy: -0.02, hunger: 0.05, strain: 0.06, frustration: -0.04 },
   garden: { energy: -0.08, hunger: 0.09, strain: -0.05, frustration: -0.09, satisfaction: 0.03 },
   destroy: { energy: -0.03, hunger: 0.05 },
@@ -53,11 +60,13 @@ export function exert(n: Needs, e: Exertion, minutes: number): Needs {
   const out = { ...n }
   for (const k of Object.keys(r) as (keyof Needs)[]) out[k] = clamp(out[k] + (r[k] ?? 0) * h)
   if (e.verb === "paint" || e.verb === "sketch" || e.verb === "look") out.strain = clamp(out.strain + 0.12 * (e.glare ?? 0) * h)
+  if (e.verb === "paint" || e.verb === "sketch" || e.verb === "write") out.strain = clamp(out.strain + 0.1 * (e.dim ?? 0) * h)
   if (e.outdoors && e.harsh) out.energy = clamp(out.energy - 0.04 * e.harsh * h)
   // striking light lifts him when he is out in it and awake
   if (e.verb !== "sleep" && e.outdoors) out.inspiration = clamp(out.inspiration + 0.08 * ((e.striking ?? 0) - 0.35) * h)
-  // the slow needs drift back to where they settle (about a half-life of five hours awake, faster asleep)
-  const k = 1 - Math.pow(0.5, h / (e.verb === "sleep" ? 3 : 5))
+  // the slow needs drift back to where they settle: a half-life of fourteen hours awake, nine
+  // asleep, so a black day is still with him at breakfast but mostly gone in two
+  const k = 1 - Math.pow(0.5, h / (e.verb === "sleep" ? 9 : 14))
   for (const key of ["frustration", "satisfaction", "inspiration"] as const) out[key] = clamp(out[key] + (REST_POINT[key] - out[key]) * k)
   return out
 }

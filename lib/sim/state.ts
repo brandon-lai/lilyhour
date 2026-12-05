@@ -77,6 +77,8 @@ export interface WorldState {
   seq: number
   /** the last night whose routine (reflection, consolidation, checks) has run */
   lastNight?: string
+  /** canvases whose sitting ended today: put away until tomorrow */
+  putAway?: { day: string; ids: number[] }
 }
 
 /** Wake an hour before sunrise, not before half past four nor after six. */

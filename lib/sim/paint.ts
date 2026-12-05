@@ -25,6 +25,16 @@ export const REF_H = CANON_H * WORK
 /** His hand: the habitual direction of his touch, and how strongly he keeps to it. */
 export const HAND = { handAngle: -0.55, handWeight: 0.2 }
 
+/**
+ * How fast he works, in sim time: half Phase 0's seconds per stroke and 12 s to mix a fresh
+ * colour. Calibrated on the rehearsal: at Phase 0's pace (about 3 s a stroke) a canvas needed
+ * eight to fifteen hours at the easel, so in eight December days of matching light nothing was
+ * finished. At this pace the plan takes four to six hours, three to six sittings, which is in
+ * keeping with how he worked a motif across many short sessions as the light came back. It is
+ * only time accounting: the strokes themselves are the same.
+ */
+export const PACE = { hand: 0.5, mixSeconds: 12 }
+
 export function engineIntent(pi: Pick<PaintIntent, "warmth" | "looseness" | "shadowViolet" | "key" | "palette" | "brokenness" | "impasto">, seed: number): Intent {
   return { warmth: pi.warmth, looseness: pi.looseness, shadowViolet: pi.shadowViolet, key: pi.key, palette: pi.palette, brokenness: pi.brokenness, impasto: pi.impasto, ...HAND, seed }
 }
@@ -70,6 +80,8 @@ export async function openJob(sql: Sql, c: CanvasRow, view: View, chunkSeed: num
   const log = new LogWriter({ version: VERSION, canonW: CANON_W, canonH: CANON_H, seed: intent.seed }, bytes.length ? bytes : undefined)
   const canvas = bytes.length ? replay(bytes, { scale: WORK }).canvas : new PaintCanvas(CANON_W, CANON_H, WORK)
   const job = PaintJob.resume(log, canvas, targetFor(view, intent), intent, c.plan as unknown as SavedPlan, chunkSeed)
+  job.hand = PACE.hand
+  job.mixSeconds = PACE.mixSeconds
   return { canvasId: c.id, job, savedLen: bytes.length, seqNext: chunks, motif: c.motif }
 }
 
@@ -162,6 +174,6 @@ export async function renderForArchive(bytes: Uint8Array): Promise<Finished> {
 export async function archive(tx: Sql, canvasId: number, f: Finished) {
   await tx`update public.canvases set log = ${gzipSync(f.bytes, { level: 9 })}, log_sha = ${sha256(f.bytes)}, final_sha = ${f.finalSha}, half_sha = ${f.halfSha},
     image = ${f.image}, thumb = ${f.thumb}, width = ${f.width}, height = ${f.height},
-    note = concat_ws(' ', note, ${`archive webp PSNR ${f.psnr} dB against the exact replay.`}) where id = ${canvasId}`
+    note = concat_ws(' ', note, ${`archive webp PSNR ${f.psnr} dB against the exact replay.`}::text) where id = ${canvasId}`
   await tx`delete from public.canvas_strokes where canvas_id = ${canvasId}`
 }

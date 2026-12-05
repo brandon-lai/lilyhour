@@ -379,6 +379,13 @@ export class PaintJob {
   private carry: { visited: string; covered: string } | null = null
   private coverG = 1
   private coverW = 1
+  /**
+   * How fast his hand is: sim seconds per stroke are each pass's `seconds` times `hand`, plus
+   * `mixSeconds` for each fresh mixture. Only time accounting; it never changes a stroke. The
+   * defaults are Phase 0's; the world sets its own (lib/sim/paint.ts).
+   */
+  hand = 1
+  mixSeconds = 25
 
   constructor(log: LogWriter, canvas: PaintCanvas, target: Target, intent: Intent, state: PlanState, chunkSeed: number) {
     this.log = log
@@ -488,7 +495,7 @@ export class PaintJob {
       const r = this.strokeAt(p, spec)
       if (r) {
         strokes++
-        seconds += spec.seconds + r.mixed * 25
+        seconds += spec.seconds * this.hand + r.mixed * this.mixSeconds
         this.state.strokesInPass++
       }
     }

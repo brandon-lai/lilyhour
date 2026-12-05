@@ -18,17 +18,17 @@ export const MOTIF_WORDS: Record<string, string> = {
   length: "the length of the pond",
   surface: "the water",
   east: "the east end",
-  edge: "the irises at the edge",
+  edge: "the edge of the pond",
 }
 
 /** The step-back thresholds, calibrated on the rehearsal (README, "Step back"). */
 export const JUDGE = {
   /** below this error (mean OKLab distance at σ 3) a covered canvas holds up */
-  good: 0.05,
+  good: 0.032,
   /** above this, after the plan has run out, it is not coming */
-  poor: 0.075,
+  poor: 0.045,
   /** less improvement than this between step-backs is no progress */
-  stall: 0.0015,
+  stall: 0.001,
 }
 
 function hash(s: string): number {
@@ -110,6 +110,19 @@ export function canPaintNow(p: Perception): boolean {
   return !(p.sky === "rain" || p.sky === "heavy rain" || p.sky === "storm" || p.sky === "snow")
 }
 
+/** How much each sky pulls him outside to paint. */
+const SKY_PULL: Record<Family, number> = { sun: 0.2, broken: 0.15, grey: 0.05, mist: 0.25, rain: -0.45, snow: 0.05 }
+
+/** What he tells himself when the sky changes a day he had planned without painting. */
+const CHANGED_MIND: Record<Family, string> = {
+  sun: "No painting today, I said; but the sun has come out.",
+  broken: "No painting today, I said; but the clouds are moving now.",
+  mist: "No painting today, I said; but there is mist on the water.",
+  grey: "No painting today, I said; but the light has settled.",
+  snow: "No painting today, I said; but it has snowed.",
+  rain: "No painting today, I said.",
+}
+
 function lightNow(p: Perception) {
   return { family: p.family, band: p.band }
 }
@@ -127,8 +140,7 @@ export class SimpleMind implements Mind {
     const fam = p.family
     // how much he wants to paint today, from the sky at dawn and from himself
     let want = 0.55 + 0.35 * n.inspiration - 0.3 * n.frustration + 0.15 * (n.energy - 0.5)
-    const skyPull: Record<Family, number> = { sun: 0.2, broken: 0.15, grey: 0.05, mist: 0.25, rain: -0.45, snow: 0.05 }
-    want += skyPull[fam]
+    want += SKY_PULL[fam]
     if (p.paintedDaysRunning >= 6) want -= 0.15 * (p.paintedDaysRunning - 5)
     if (n.frustration > 0.7) want -= 0.25
     want += 0.15 * beliefStrength(p.beliefs, `weather:${fam}`)
@@ -176,7 +188,7 @@ export class SimpleMind implements Mind {
       lines.push(pick(r, ["No painting today. I will walk round the pond and look.", "A day off. The garden first.", "I will let the canvases rest today."]))
     }
     lines.push("Lunch at half past eleven.")
-    return { paint, items, text: lines.join(" "), mind: "simple" }
+    return { paint, items, text: lines.join(" "), mind: "simple", family: fam }
   }
 
   async decide(p: Perception): Promise<Decision> {
@@ -203,16 +215,21 @@ export class SimpleMind implements Mind {
       let base = 0.55 + 0.5 * n.inspiration - 0.35 * n.frustration - 0.4 * Math.max(0, n.hunger - 0.5) - 0.6 * Math.max(0, n.strain - 0.5) - 0.5 * Math.max(0, 0.3 - n.energy)
       if (p.sky === "drizzle") base -= 0.3
       if (p.family === "mist") base += 0.15
-      if (plan && !plan.paint) base -= 0.4
+      // A day planned without painting holds unless the sky has turned since the morning; then
+      // he may change his mind, and says why. (Before this, a "no painting today" morning could
+      // end in five sittings under the same white sky, which reads as nonsense in his journal.)
+      const turned = !!plan && !plan.paint && plan.family !== undefined && plan.family !== p.family && SKY_PULL[p.family] > SKY_PULL[plan.family]
+      if (plan && !plan.paint) base -= turned ? 0.35 : 1.2
+      const why = turned ? `${CHANGED_MIND[p.family]} ` : plan && !plan.paint ? "I meant to leave the brushes alone today. I can't. " : ""
       if (p.paintedToday > 360) base -= 0.5
       if (p.band === "dawn" || p.band === "dusk") base -= 0.15
       const here = lightNow(p)
       for (const c of p.canvases) {
-        if (c.status !== "in_progress" || !sameEffect(c.light, here)) continue
+        if (c.status !== "in_progress" || c.putAway || !sameEffect(c.light, here)) continue
         let u = base + 0.25 + 0.2 * c.coverage
         if (planned?.canvasId === c.id) u += 0.35
         u += 0.3 * beliefStrength(p.beliefs, `best:${c.motif}:${p.band}`) - 0.3 * beliefStrength(p.beliefs, `poor:${c.motif}:${p.family}`)
-        opts.push({ verb: "paint", target: `canvas:${c.id}`, minutes: 0, u, reason: `The light is right for ${canvasWords(c, p.day)}.` })
+        opts.push({ verb: "paint", target: `canvas:${c.id}`, minutes: 0, u, reason: `${why}The light is right for ${canvasWords(c, p.day)}.` })
       }
       for (const m of MOTIFS) {
         let u = base + 0.02 + r() * 0.08
@@ -221,7 +238,7 @@ export class SimpleMind implements Mind {
         if (p.canvases.some((c) => c.status === "in_progress" && c.motif === m.id && sameEffect(c.light, here))) u -= 0.3
         u += 0.3 * beliefStrength(p.beliefs, `best:${m.id}:${p.band}`) - 0.3 * beliefStrength(p.beliefs, `poor:${m.id}:${p.family}`)
         if (p.canvases.filter((c) => c.status === "in_progress").length >= 12) u -= 0.4
-        opts.push({ verb: "paint", target: `motif:${m.id}`, minutes: 0, u, reason: `A new canvas: ${MOTIF_WORDS[m.id]} ${BAND_WORDS[p.band]}, in ${FAMILY_WORDS[p.family]}.` })
+        opts.push({ verb: "paint", target: `motif:${m.id}`, minutes: 0, u, reason: `${why}A new canvas: ${MOTIF_WORDS[m.id]} ${BAND_WORDS[p.band]}, in ${FAMILY_WORDS[p.family]}.` })
       }
     }
     if (p.daylight && outside) {
@@ -247,8 +264,16 @@ export class SimpleMind implements Mind {
     return this.pickDecision(r, opts)
   }
 
+  /**
+   * What to do first, then which one. Choosing among all options at once let the number of
+   * options decide: seven motifs at a low wish to paint added up to a one-in-seven chance
+   * of a canvas on a day he had planned without one. Each verb now counts once, at its best.
+   */
   private pickDecision(r: () => number, opts: { verb: Decision["verb"]; target?: string; minutes: number; u: number; reason: string }[]): Decision {
-    const o = choose(r, opts)
+    const verbs = new Map<Decision["verb"], typeof opts>()
+    for (const o of opts) verbs.set(o.verb, [...(verbs.get(o.verb) ?? []), o])
+    const groups = [...verbs.values()].map((g) => ({ g, u: Math.max(...g.map((o) => o.u)) }))
+    const o = choose(r, choose(r, groups).g)
     return { verb: o.verb, target: o.target, minutes: o.minutes, reason: o.reason, mind: "simple" }
   }
 
@@ -289,7 +314,7 @@ export class SimpleMind implements Mind {
       length: ["down the length of the water", "between the willows", "at the far end"],
       surface: ["among the pads", "in the reflected sky", "between the pads"],
       east: ["under the bamboo", "at the east end", "in the still water by the willows"],
-      edge: ["in the iris leaves", "across the water", "at the water's edge"],
+      edge: ["along the bank", "across the water", "at the water's edge"],
     }
     const place = pick(r, where[motifId] ?? ["in the water"])
     const options: string[] = []

@@ -39,6 +39,8 @@ export interface CanvasNote {
   /** the light now is the light it was begun in */
   matches: boolean
   lastWorked?: string
+  /** a sitting at it ended today: "stop for today" means today, so it waits for tomorrow */
+  putAway?: boolean
   after: string
 }
 
@@ -73,6 +75,8 @@ export interface DayPlan {
   items: PlanItem[]
   text: string
   mind: Provenance
+  /** the sky he planned by; a day planned without painting turns only if this changes */
+  family?: Family
 }
 
 /** What he sees when he looks at a view on purpose: measured from a small render. */

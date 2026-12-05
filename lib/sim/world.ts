@@ -91,14 +91,26 @@ function glare(e: Env): number {
   return sky === "clear" ? 0.8 : sky === "bright" ? 0.55 : sky === "broken cloud" ? 0.3 : 0
 }
 
+/** Poor light to work by: a low sun under a heavy sky outside; indoors after dark, the lamp. */
+function dim(e: Env, outdoors: boolean): number {
+  if (e.sun.elevation <= 0) return outdoors ? 1 : 0.6
+  const low = clamp((10 - e.sun.elevation) / 10)
+  const heavy = clamp((e.weather.cloud - 60) / 40)
+  return clamp(0.6 * low + 0.4 * heavy * (1 - 0.5 * clamp(e.sun.elevation / 25)))
+}
+
 function exertion(ctx: Ctx, act: Act, at: Date) {
   const e = env(ctx, at)
   const outdoors = act.place === "water-garden"
   const harsh = clamp((4 - e.weather.temp) / 8) + (e.rain > 0 ? 0.4 : 0)
-  return { verb: act.verb, glare: outdoors ? glare(e) : 0, striking: outdoors ? striking(e) : 0, outdoors, harsh }
+  return { verb: act.verb, glare: outdoors ? glare(e) : 0, striking: outdoors ? striking(e) : 0, outdoors, harsh, dim: dim(e, outdoors) }
 }
 
-function canvasNote(c: CanvasRow, now: Light): CanvasNote {
+function putAwayToday(s: WorldState, day: string): number[] {
+  return s.putAway?.day === day ? s.putAway.ids : []
+}
+
+function canvasNote(c: CanvasRow, now: Light, putAway: number[] = []): CanvasNote {
   return {
     id: c.id,
     title: c.title,
@@ -112,6 +124,7 @@ function canvasNote(c: CanvasRow, now: Light): CanvasNote {
     error: c.error ?? 1,
     matches: sameEffect(c.light, now),
     lastWorked: c.last_worked ?? undefined,
+    putAway: putAway.includes(c.id) || undefined,
     after: String((c.intent as { after?: string }).after ?? ""),
   }
 }
@@ -140,7 +153,7 @@ export async function perceive(ctx: Ctx, at: Date, view?: ViewNote): Promise<Per
   const sky = skyOf(e.weather)
   const light = lightAt(e)
   const cs = await canvases(ctx)
-  const notes = cs.map((c) => canvasNote(c, light))
+  const notes = cs.map((c) => canvasNote(c, light, putAwayToday(s, l.day)))
   const plan = s.plan && s.day === l.day ? s.plan : undefined
   const place = PLACES[s.place].name
   const situation = [place, sky, FAMILY_WORDS[light.family], ...(plan?.items.map((i) => (i.motif ? MOTIF_WORDS[i.motif] : i.verb)) ?? []), ...notes.filter((n) => n.matches && n.status === "in_progress").map((n) => n.title), ...seasonWords(e.season, l.minute)].join(" ")
@@ -390,6 +403,7 @@ async function validate(ctx: Ctx, d: Decision, p: Perception): Promise<PendingDe
       if (d.target?.startsWith("canvas:")) {
         const c = cs.find((x) => x.id === Number(d.target!.slice(7)))
         if (!c || c.status !== "in_progress" || c.faulted) return refuse("no such canvas on the go")
+        if (putAwayToday(ctx.state, p.day).includes(c.id)) return refuse("he put that canvas away for today")
       } else if (!d.target?.startsWith("motif:") || !MOTIFS.some((m) => `motif:${m.id}` === d.target)) return refuse("no such motif")
       return { ...d, minutes: 0 }
     }
@@ -518,7 +532,8 @@ async function night(ctx: Ctx, at: Date, writes: Write[]) {
     await tx`insert into public.journal_checks (day, ok, flags) values (${day}, ${flags.length === 0}, ${tx.json({ flags, folded, beliefs: nBeliefs, core: CORE_HASH } as never)})`
   })
   if (flags.length) ctx.log(`journal check ${day}: ${flags.map((f) => `${f.kind}: ${f.detail}`).join("; ")}`)
-  ctx.log(`${day} night (${refl.mind}): ${refl.text}`)
+  const nd = s.needs
+  ctx.log(`${day} night (${refl.mind}): ${refl.text} [${sittings} sittings, ${minutes} min; energy ${nd.energy.toFixed(2)} hunger ${nd.hunger.toFixed(2)} strain ${nd.strain.toFixed(2)} frustration ${nd.frustration.toFixed(2)} satisfaction ${nd.satisfaction.toFixed(2)} inspiration ${nd.inspiration.toFixed(2)}]`)
   s.lastNight = day
 }
 
@@ -593,7 +608,7 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
       s.act.canvasId = row.id
       await remember(tx, { at, day: l.day, kind: "intent", text: `Began a canvas: ${pi.text}`, importance: 6, mind: pi.mind, canvasId: row.id })
     })
-    ctx.log(`${l.day} ${p?.clock ?? ""} new canvas ${title} (${pi.mind}): ${pi.text}`)
+    ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} new canvas ${title} (${pi.mind}): ${pi.text}`)
   }
   ctx.live = lj
   const err0 = lj.job.stepBack().error
@@ -743,7 +758,7 @@ async function stepBack(ctx: Ctx, lj: LiveJob, at: Date, writes: Write[], spent:
   const gain = sit.before - sb.error
   const entry = { at: iso(at), coverage: +sb.coverage.toFixed(3), error: +sb.error.toFixed(4), verdict: j.verdict, words: j.words, mind: j.mind }
   writes.push((tx) => tx`update public.sittings set step_backs = step_backs || ${tx.json([entry] as never)} where id = ${sit.sittingId}`.then(() => {}))
-  s.needs = jolt(s.needs, gain > 0.004 ? { satisfaction: 0.04, inspiration: 0.02, frustration: -0.02 } : { frustration: 0.05, satisfaction: -0.02 })
+  s.needs = jolt(s.needs, gain > 0.004 ? { satisfaction: 0.04, inspiration: 0.02, frustration: -0.02 } : { frustration: 0.06, satisfaction: -0.02 })
   const l = local(at)
   ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} step back ${row.title}: cov ${sb.coverage.toFixed(2)} err ${sb.error.toFixed(4)} (${gain >= 0 ? "-" : "+"}${Math.abs(gain).toFixed(4)}) -> ${j.verdict} (${j.mind}) ${j.words}`)
   const again = () => {
@@ -774,7 +789,7 @@ async function stepBack(ctx: Ctx, lj: LiveJob, at: Date, writes: Write[], spent:
         sit.paintedSec += r.seconds
         sit.strokes += r.strokes
       }
-      s.needs = jolt(s.needs, { frustration: 0.04 })
+      s.needs = jolt(s.needs, { frustration: 0.05 })
       writes.push((tx) => remember(tx, { at, day: l.day, kind: "judgement", text: `${row.title}: ${j.words}`, importance: 5, valence: -0.3, mind: j.mind, canvasId: row.id }))
       again()
       return
@@ -819,7 +834,13 @@ async function endSitting(ctx: Ctx, lj: LiveJob, at: Date, j: Judgement, sb: { c
   s.recent = [...s.recent, `${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} paint ${row.title}: ${j.verdict}`].slice(-8)
   s.sitting = undefined
   ctx.live = undefined
-  ctx.canvases = undefined
+  // "Stop for today" means today: whatever the verdict, the canvas waits for tomorrow. It also keeps
+  // this step from opening the canvas again before the writes above have committed.
+  s.putAway = { day: l.day, ids: [...putAwayToday(s, l.day), row.id] }
+  // until this step commits, the database still has the canvas as it was before the sitting
+  ctx.canvases = (await knownCanvases(ctx.sql, at)).map((c) =>
+    c.id === row.id ? { ...c, status, sittings: c.sittings + 1, minutes: c.minutes + minutes, coverage: sb.coverage, error: sb.error, last_worked: l.day } : c,
+  )
   s.act = { verb: "rest", place: "water-garden", from: iso(at), until: iso(at), reason: "Packed up the easel.", mind: "world" }
   await next(ctx, at, writes)
 }

@@ -11,7 +11,7 @@ import { mindsFor, type MindSet } from "../mind"
 import { CODE_HASH } from "./code-hash.generated"
 import type { Sql } from "./db"
 import { freshState, nextBell, wakeMinute, type WorldState } from "./state"
-import { endTick, LEASE_SECONDS, LeaseLost, noteCode, releaseLease, startTick, takeLease } from "./store"
+import { endTick, LEASE_SECONDS, LeaseLost, markLive, noteCode, releaseLease, startTick, takeLease } from "./store"
 import { loadWeather } from "./weather"
 import { step, type Ctx } from "./world"
 
@@ -93,7 +93,7 @@ async function recoverIfStuck(sql: Sql, leaseId: string, s: WorldState, simFrom:
   let what: string
   if (s.sitting) {
     const id = s.sitting.canvasId
-    await sql`update public.canvases set faulted = true, note = concat_ws(' ', note, ${`Faulted at ${simFrom.toISOString()}: three ticks in a row failed while painting it, so the world set it aside. He did not abandon it.`}) where id = ${id}`
+    await sql`update public.canvases set faulted = true, note = concat_ws(' ', note, ${`Faulted at ${simFrom.toISOString()}: three ticks in a row failed while painting it, so the world set it aside. He did not abandon it.`}::text) where id = ${id}`
     s.sitting = undefined
     what = `canvas ${id} flagged as faulted`
   } else if (s.act.verb === "sleep" && s.lastNight !== s.day) {
@@ -109,8 +109,15 @@ async function recoverIfStuck(sql: Sql, leaseId: string, s: WorldState, simFrom:
   log(`recovered from a stuck step at ${simFrom.toISOString()}: ${what}`)
 }
 
+/** CPU this tick used (user + system), the unit Vercel bills as Active CPU. */
+function cpuMs(from: NodeJS.CpuUsage): number {
+  const d = process.cpuUsage(from)
+  return Math.round((d.user + d.system) / 1000)
+}
+
 export async function tick(sql: Sql, opts: TickOptions = {}): Promise<TickResult> {
   const t0 = performance.now()
+  const cpu0 = process.cpuUsage()
   const now = opts.now ?? new Date()
   const leaseId = randomUUID()
   const kind = opts.kind ?? "live"
@@ -126,11 +133,14 @@ export async function tick(sql: Sql, opts: TickOptions = {}): Promise<TickResult
   if (!w) {
     // another tick holds the world: leave it be, and say so
     const id = await startTick(sql, CODE_HASH)
-    await endTick(sql, id, { steps: 0, ok: true, busy: true, wallMs: Math.round(performance.now() - t0), status: "busy" })
+    await endTick(sql, id, { steps: 0, ok: true, busy: true, wallMs: Math.round(performance.now() - t0), cpuMs: cpuMs(cpu0), status: "busy" })
     return { ok: true, busy: true, steps: 0, behind: false, wallMs: Math.round(performance.now() - t0), status: "busy" }
   }
   const tickId = await startTick(sql, CODE_HASH)
-  if (kind === "live") await noteCode(sql, CODE_HASH, now)
+  if (kind === "live") {
+    await noteCode(sql, CODE_HASH, now)
+    await markLive(sql, now)
+  }
   const simFrom = new Date(w.sim_at)
   await recoverIfStuck(sql, leaseId, w.state, simFrom, log)
   let steps = 0
@@ -174,7 +184,7 @@ export async function tick(sql: Sql, opts: TickOptions = {}): Promise<TickResult
     const next = behind ? now : nextTickAt(ctx, now, capped)
     const wallMs = Math.round(performance.now() - t0)
     const status = behind ? "behind" : "caught-up"
-    await endTick(sql, tickId, { simFrom, simTo: ctx.simAt, steps, ok: true, mind: mindLabel, credits: ctx.credits, wallMs, paintMs: Math.round(ctx.paintMs), weatherSource: weatherNote, status })
+    await endTick(sql, tickId, { simFrom, simTo: ctx.simAt, steps, ok: true, mind: mindLabel, credits: ctx.credits, wallMs, cpuMs: cpuMs(cpu0), paintMs: Math.round(ctx.paintMs), weatherSource: weatherNote, status })
     await releaseLease(sql, leaseId, next)
     return { ok: true, busy: false, steps, simFrom: simFrom.toISOString(), simTo: ctx.simAt.toISOString(), behind, next: next.toISOString(), weather: weatherNote, mind: mindLabel, paintMs: Math.round(ctx.paintMs), wallMs, status }
   } catch (e) {
@@ -184,7 +194,7 @@ export async function tick(sql: Sql, opts: TickOptions = {}): Promise<TickResult
     log(`tick failed: ${msg}\n${err.stack ?? ""}`)
     const wallMs = Math.round(performance.now() - t0)
     const next = new Date(now.getTime() + ERROR_RETRY_MIN * MIN)
-    await endTick(sql, tickId, { simFrom, simTo: ctx?.simAt, steps, ok: false, error: msg, mind: mindLabel, credits: ctx?.credits ?? 0, wallMs, paintMs: Math.round(ctx?.paintMs ?? 0), weatherSource: weatherNote, status: lost ? "lease-lost" : "error" }).catch(() => {})
+    await endTick(sql, tickId, { simFrom, simTo: ctx?.simAt, steps, ok: false, error: msg, mind: mindLabel, credits: ctx?.credits ?? 0, wallMs, cpuMs: cpuMs(cpu0), paintMs: Math.round(ctx?.paintMs ?? 0), weatherSource: weatherNote, status: lost ? "lease-lost" : "error" }).catch(() => {})
     if (!lost) await releaseLease(sql, leaseId, next).catch(() => {})
     return { ok: false, busy: false, steps, simFrom: simFrom.toISOString(), simTo: ctx?.simAt.toISOString(), behind: true, next: next.toISOString(), error: msg, mind: mindLabel, wallMs, status: lost ? "lease-lost" : "error" }
   }

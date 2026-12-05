@@ -42,10 +42,10 @@ export async function releaseLease(sql: Sql, leaseId: string, nextTick: Date) {
   await sql`update public.world set lease_until = null, lease_id = null, next_tick_at = ${nextTick} where id = 1 and lease_id = ${leaseId}`
 }
 
-/** Inside a step's transaction: lock the row, make sure the lease is still ours, and renew it. */
 /** Longer than the tick route's maxDuration (120 s), so a live tick never loses the world mid-step. */
 export const LEASE_SECONDS = 150
 
+/** Inside a step's transaction: lock the row, make sure the lease is still ours, and renew it. */
 export async function holdLease(tx: Sql, leaseId: string, seconds = LEASE_SECONDS) {
   const [w] = await tx`update public.world set lease_until = greatest(lease_until, now() + make_interval(secs => ${seconds}))
     where id = 1 and lease_id = ${leaseId} returning lease_id`
@@ -58,6 +58,11 @@ export async function saveWorld(tx: Sql, simAt: Date, state: WorldState) {
 
 export async function noteCode(sql: Sql, hash: string, at: Date) {
   await sql`update public.world set code_hash = ${hash}, code_since = ${at} where id = 1 and code_hash is distinct from ${hash}`
+}
+
+/** The first live tick marks where the rehearsal ends and the life he lives on the real clock begins. */
+export async function markLive(sql: Sql, at: Date) {
+  await sql`update public.world set live_since = ${at} where id = 1 and live_since is null`
 }
 
 // ---- canvases ------------------------------------------------------------------------------
@@ -271,8 +276,8 @@ export async function startTick(sql: Sql, codeHash: string): Promise<number> {
   return r.id
 }
 
-export async function endTick(sql: Sql, id: number, f: { simFrom?: Date; simTo?: Date; steps: number; ok: boolean; busy?: boolean; error?: string; mind?: string; credits?: number; wallMs: number; paintMs?: number; weatherSource?: string; status?: string }) {
+export async function endTick(sql: Sql, id: number, f: { simFrom?: Date; simTo?: Date; steps: number; ok: boolean; busy?: boolean; error?: string; mind?: string; credits?: number; wallMs: number; cpuMs?: number; paintMs?: number; weatherSource?: string; status?: string }) {
   await sql`update public.ticks set finished_at = now(), sim_from = ${f.simFrom ?? null}, sim_to = ${f.simTo ?? null}, steps = ${f.steps}, ok = ${f.ok}, busy = ${f.busy ?? false},
-    error = ${f.error ?? null}, mind = ${f.mind ?? null}, credits = ${f.credits ?? 0}, wall_ms = ${f.wallMs}, paint_ms = ${f.paintMs ?? null},
+    error = ${f.error ?? null}, mind = ${f.mind ?? null}, credits = ${f.credits ?? 0}, wall_ms = ${f.wallMs}, cpu_ms = ${f.cpuMs ?? null}, paint_ms = ${f.paintMs ?? null},
     weather_source = ${f.weatherSource ?? null}, status = ${f.status ?? null} where id = ${id}`
 }

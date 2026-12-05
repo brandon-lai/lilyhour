@@ -33,6 +33,8 @@ create table public.ticks (
   mind text,
   credits numeric(10, 4) not null default 0,
   wall_ms integer,
+  -- CPU the tick used: Vercel Hobby's Active CPU allowance is shared by the whole team
+  cpu_ms integer,
   paint_ms integer,
   weather_source text,
   status text,

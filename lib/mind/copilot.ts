@@ -115,7 +115,7 @@ function eventWords(e: string): string {
 function canvasLine(c: Perception["canvases"][number], p: Perception): string {
   const light = `${FAMILY_WORDS[c.light.family]}, ${BAND_WORDS[c.light.band]}`
   const now = sameEffect(c.light, { band: p.band, family: p.family }) ? "the light now is its light" : "not its light now"
-  return `canvas:${c.id} "${c.title}" (${c.status.replace("_", " ")}; ${light}; ${c.sittings} sittings, ${c.minutes} min; covered ${pct(c.coverage)}${c.lastWorked ? `; last worked ${c.lastWorked}` : ""}; ${now}) after "${c.after}"`
+  return `canvas:${c.id} "${c.title}" (${c.status.replace("_", " ")}; ${light}; ${c.sittings} sittings, ${c.minutes} min; covered ${pct(c.coverage)}${c.lastWorked ? `; last worked ${c.lastWorked}` : ""}${c.putAway ? "; put away for today" : ""}; ${now}) after "${c.after}"`
 }
 
 /** His perception as text. Third person: the model is his mind, not his voice, until it writes. */
@@ -183,7 +183,7 @@ export function options(p: Perception): { id: string; say: string }[] {
   const here = { band: p.band, family: p.family }
   const open = p.canvases.filter((c) => c.status === "in_progress")
   if (canPaintNow(p) && p.needs.energy > 0.12) {
-    for (const c of open) if (sameEffect(c.light, here)) o.push({ id: `paint canvas:${c.id}`, say: `go on with "${c.title}"` })
+    for (const c of open) if (sameEffect(c.light, here) && !c.putAway) o.push({ id: `paint canvas:${c.id}`, say: `go on with "${c.title}"` })
     if (open.length < 12) for (const m of MOTIFS) o.push({ id: `paint motif:${m.id}`, say: `begin a fresh canvas of ${MOTIF_WORDS[m.id]}` })
   }
   if (outside) {
@@ -259,7 +259,7 @@ For a canvas already on the go, give its canvasId; for a fresh canvas give the m
       const motif = c?.motif ?? (MOTIFS.some((m) => m.id === it.motif) ? (it.motif as string) : undefined)
       items.push({ band, verb, motif, canvasId: c?.id, family: verb === "paint" ? p.family : undefined })
     }
-    return { paint: a.paint === true, items, text: words(a.text, 500), mind: this.name }
+    return { paint: a.paint === true, items, text: words(a.text, 500), mind: this.name, family: p.family }
   }
 
   async decide(p: Perception): Promise<Decision> {

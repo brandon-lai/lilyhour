@@ -154,7 +154,7 @@ export const MOTIFS: Motif[] = (() => {
   const b5 = bank(24, -1, 0.7)
   m.push({ id: "east", name: "the east end, willows and bamboo", series: "The east end", ...b5, eye, yaw: toward(b5, { x: 32, z: pondZ(32) + pondHalf(32) }), pitch: -6, fov: 50, holds: "the willows and the bamboo at the east end over still water" })
   const b6 = bank(10, -1, 0.5)
-  m.push({ id: "edge", name: "the irises at the edge", series: "At the edge", ...b6, eye, yaw: 318, pitch: -15, fov: 48, holds: "iris leaves at his feet, the water going across to the azaleas" })
+  m.push({ id: "edge", name: "the edge of the pond", series: "At the edge", ...b6, eye, yaw: 318, pitch: -15, fov: 48, holds: "the bank at his feet (iris leaves from spring to autumn), the water going across to the azaleas" })
   return m
 })()
 
