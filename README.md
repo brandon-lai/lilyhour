@@ -636,7 +636,7 @@ and its reasons are in [DESIGN.md](DESIGN.md).
 
 | Route | What it is |
 |---|---|
-| `/` | The now line, the latest painting off the easel, his last fourteen days, and the earlier paintings. |
+| `/` | The now line, the latest painting off the easel, his last five days, and the earlier paintings. |
 | `/days` | Every day, newest first: the weather at dawn, what he meant to do, what he did, and what he wrote at night. |
 | `/p/[id]` | One painting: the timelapse, then its date and weather, subject, time spent, sittings, the thought that led to it, and its place in its series ("Lilies, November broken cloud, 1 of 3"). Each has its own og:image. |
 | `/about` | What this is and isn't. |
