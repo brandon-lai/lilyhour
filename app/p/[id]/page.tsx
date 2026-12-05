@@ -126,7 +126,7 @@ export default async function PaintingPage({ params }: PageProps<"/p/[id]">) {
         <h1 className="font-serif text-[clamp(2rem,1.2rem+3vw,3rem)] leading-[1.1] text-balance text-foreground">{p.title}</h1>
         <div className="space-y-1 text-[15px]">
           <p className="text-text-secondary">
-            {endedLine(p)}, after {plural(p.sittings, "sitting")}.{p.of > 1 ? ` Canvas ${p.n} of ${p.of} in its series.` : ""}
+            {endedLine(p)}, after {plural(p.sittings, "sitting")}.{p.of > 1 ? ` Canvas ${p.n}\u00a0of\u00a0${p.of} in its series.` : ""}
           </p>
           <p className="text-muted-foreground">{LABEL}</p>
           {note ? (

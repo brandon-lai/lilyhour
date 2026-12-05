@@ -1,7 +1,7 @@
 // The tick's failure paths, against a real local Postgres (skipped when none is running): an
 // overlapping tick leaves the world alone, missed ticks catch up, an Open-Meteo failure falls back
 // to the seasonal model, the credit cap slows him and never stops him, and a step that keeps
-// failing is stepped round rather than holding him still.
+// failing is stepped round rather than holding him still (and the health check says so meanwhile).
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -11,6 +11,7 @@ import { DAILY_CREDIT_CAP, type MindSet } from "../lib/mind"
 import { SimpleMind } from "../lib/mind/simple"
 import type { Mind } from "../lib/mind/types"
 import { local } from "../lib/world/clock"
+import { health } from "../lib/server/health"
 import { loadWorld, releaseLease, takeLease } from "../lib/sim/store"
 import { tick, type TickOptions } from "../lib/sim/tick"
 import type { Sql } from "../lib/sim/db"
@@ -148,9 +149,17 @@ test("a step that fails three ticks running is stepped round, not left to hold h
   assert.ok(failed >= 3, `only ${failed} failed ticks`)
   const [rec] = await sql<{ error: string }[]>`select error from public.ticks where status = 'recovered' order by id desc limit 1`
   assert.ok(rec, "no recovery after three failures")
+  // every retry is scheduled five minutes ahead, so the world is never overdue: the health check
+  // must still say he is not running (the recovery row is not a good tick)
+  let h = await health(sql, now)
+  assert.ok(h.failedInARow >= 3, `failedInARow ${h.failedInARow}`)
+  assert.equal(h.ok, false)
   // with a working mind again, he carries on to now
   let r = await tick(sql, opts(now))
   for (let i = 0; i < 40 && r.behind; i++) r = await tick(sql, opts(now))
   assert.equal(r.ok, true, r.error)
   assert.ok(now.getTime() - (await simAt()) < 60000)
+  h = await health(sql, now)
+  assert.equal(h.failedInARow, 0)
+  assert.equal(h.ok, true)
 })

@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 
 import { count, givernyClock, givernyDate, mindShort, plural, realDay } from "@/lib/format"
-import { health, type Health } from "@/lib/server/health"
+import { FAIL_STREAK, health, type Health } from "@/lib/server/health"
 import { db, hasDatabase } from "@/lib/sim/db"
 import { cn } from "@/lib/utils"
 
@@ -72,10 +72,11 @@ export default async function HealthPage() {
 }
 
 function Report({ h }: { h: Health }) {
+  const failing = h.failedInARow >= FAIL_STREAK
+  const stopped = failing ? `No: his last ${count(h.failedInARow)} ticks failed, and the world is retrying every five minutes.` : "No: his world has stopped stepping."
   const retrying = h.ok && h.lastTick && !h.lastTick.ok ? " His last step failed and will be tried again." : ""
   const state =
-    (h.live ? (h.ok ? "Yes, on his own." : "No: his world has stopped stepping.") : h.ok ? "Yes, in rehearsal. He has not gone live yet." : "No: his world has stopped stepping, and he has not gone live yet.") +
-    retrying
+    (h.live ? (h.ok ? "Yes, on his own." : stopped) : h.ok ? "Yes, in rehearsal. He has not gone live yet." : `${stopped} He has not gone live yet.`) + retrying
   return (
     <>
       <p className={cn("font-serif text-[26px] leading-tight text-balance", h.ok ? "text-foreground" : "text-destructive")}>{state}</p>

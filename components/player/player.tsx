@@ -142,10 +142,12 @@ export function Player({
   const atEnd = frame >= frames
   const toggle = () => {
     setEngaged(true)
-    // bring the whole canvas and its controls on screen to watch; a jump, not a glide, for anyone who asked for less motion
+    // bring the whole canvas and its controls on screen to watch; a jump, not a glide, for anyone who asked for less motion.
+    // Aligned to the top: the caption below grows from one line to two or three once a sitting is named, and aligning
+    // to the nearest edge left that growth below the fold on a phone.
     if (!playing) {
       const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      screen.current?.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" })
+      screen.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" })
     }
     if (phase === "ready") send({ type: playing ? "pause" : "play" })
     else if (phase === "idle" || phase === "loading") {
@@ -235,13 +237,14 @@ export function Player({
             className={cn("absolute inset-0 transition-opacity duration-(--dur-fade) ease-(--ease-out)", showCanvas ? "opacity-100" : "pointer-events-none opacity-0")}
           />
         </div>
-      </div>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[14px]">
-        <p className="min-w-0 text-text-secondary">{caption}</p>
-        <p className="text-muted-foreground tabular-nums">
-          {/* the count describes the picture on screen: the stored painting holds every stroke, even while the replay behind it is still catching up */}
-          {count(showCanvas ? Math.min(painted, total) : total)} of {count(total)} strokes
-        </p>
+        {/* inside the scroll target, so Play brings the caption into view with the canvas */}
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[14px]">
+          <p className="min-w-0 text-text-secondary">{caption}</p>
+          <p className="text-muted-foreground tabular-nums">
+            {/* the count describes the picture on screen: the stored painting holds every stroke, even while the replay behind it is still catching up */}
+            {count(showCanvas ? Math.min(painted, total) : total)} of {count(total)} strokes
+          </p>
+        </div>
       </div>
       <p aria-live="polite" className="measure min-h-[1.5em] text-[14px] text-muted-foreground">
         {status}

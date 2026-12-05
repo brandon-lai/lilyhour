@@ -14,11 +14,19 @@ import type { Sql } from "../sim/db"
  * sleeps, twice that when the daily cap slows him.
  */
 const OVERDUE_MIN = 20
+/**
+ * A failed tick is retried five minutes later, so a world whose every tick fails is never overdue.
+ * Three failures in a row (about fifteen minutes) means it is not running, whatever the schedule
+ * says; three is also the point at which the tick steps round a stuck step (lib/sim/tick.ts).
+ */
+export const FAIL_STREAK = 3
 const DAY = 86400000
 
 export interface Health {
-  /** he is running on his own: the world is stepping on schedule (a failed tick that is being retried still counts) */
+  /** he is running on his own: the world is stepping on schedule, and fewer than three ticks in a row have failed */
   ok: boolean
+  /** ticks that failed since the last good one (a 'recovered' row, written when the world steps round a stuck step, does not count as good) */
+  failedInARow: number
   checkedAt: string
   giverny: { day: string; time: string }
   live: boolean
@@ -50,6 +58,10 @@ export async function health(sql: Sql, now = new Date()): Promise<Health> {
   const [m] = await sql<{ credits: string; cpu_ms: number }[]>`
     select coalesce(sum(credits), 0)::text as credits, coalesce(sum(cpu_ms), 0)::int as cpu_ms
     from public.ticks where started_at >= ${new Date(now.getTime() - 30 * DAY)}`
+  const [f] = await sql<{ n: number }[]>`
+    select count(*)::int as n from public.ticks
+    where not busy and finished_at is not null and not ok
+      and started_at > (select coalesce(max(started_at), '-infinity') from public.ticks where not busy and finished_at is not null and ok and status is distinct from 'recovered')`
   const [iv] = await sql<{ at: Date; what: string }[]>`select at, what from public.interventions order by at desc limit 1`
   let cron: Health["cron"] = null
   try {
@@ -72,7 +84,8 @@ export async function health(sql: Sql, now = new Date()): Promise<Health> {
   const lastAt = last ? new Date(last.finished_at ?? last.started_at) : null
   const overdue = !w || now.getTime() - new Date(w.next_tick_at).getTime() > OVERDUE_MIN * 60000
   return {
-    ok: !!w && !!last && !overdue,
+    ok: !!w && !!last && !overdue && f.n < FAIL_STREAK,
+    failedInARow: f.n,
     checkedAt: now.toISOString(),
     giverny: { day: l.day, time: `${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")}` },
     live: !!w?.live_since,

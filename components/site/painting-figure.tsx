@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 // A title names the series (motif, month, light), so every canvas in a series shares it; the
 // number is what tells them apart: "Lilies, November mist, 6 of 9".
 export function numbered(p: Pick<PaintingCard, "title" | "n" | "of">): string {
-  return p.of > 1 ? `${p.title}, ${p.n} of ${p.of}` : p.title
+  return p.of > 1 ? `${p.title}, ${p.n}\u00a0of\u00a0${p.of}` : p.title
 }
 
 // "2 of 2" never splits across lines; a lone "2" under a title reads as a stray mark
@@ -25,9 +25,9 @@ export function endedLine(p: Pick<PaintingCard, "status" | "endedDay">): string 
   return `${p.status === "abandoned" ? "Abandoned" : "Finished"} ${hisDay(p.endedDay)}`
 }
 
-export function livedNote(p: Pick<PaintingCard, "lived">): string | null {
+export function livedNote(p: Pick<PaintingCard, "lived" | "status">): string | null {
   if (p.lived === "rehearsal") return "Painted in the rehearsal"
-  if (p.lived === "part") return "Begun in the rehearsal, finished live"
+  if (p.lived === "part") return p.status === "abandoned" ? "Begun in the rehearsal, abandoned after he went live" : "Begun in the rehearsal, finished live"
   return null
 }
 
