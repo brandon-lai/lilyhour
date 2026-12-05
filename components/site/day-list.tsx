@@ -37,7 +37,8 @@ function Words({ label, text, mind }: { label: string; text: string; mind: strin
 }
 
 function Day({ d, today }: { d: DayEntry; today: boolean }) {
-  const shown = d.ended.filter((e) => e.status !== "destroyed")
+  // A scraped-down canvas links to its record page (title, dates, no image), so the day hides nothing.
+  const shown = d.ended
   return (
     <li className="border-t border-border">
       <details className="group/day" open={today}>

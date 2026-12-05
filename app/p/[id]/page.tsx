@@ -92,6 +92,13 @@ function Destroyed({ id, d }: { id: number; d: Extract<Found, { kind: "destroyed
       <p className="text-[14px] text-muted-foreground">
         Canvas {id}, begun {hisDay(d.begunDay)}. {LABEL}
       </p>
+      {d.lived !== "live" ? (
+        <p className="measure text-[14px] text-muted-foreground">
+          {d.lived === "rehearsal"
+            ? "Begun and scraped down in the rehearsal. It was simulated over the real weather of those days, not lived in real time."
+            : "Begun in the rehearsal, scraped down after he went live. Its rehearsal sittings were simulated over the real weather of those days, not lived in real time."}
+        </p>
+      ) : null}
     </div>
   )
 }

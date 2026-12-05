@@ -300,10 +300,16 @@ export async function canvasBytes(sql: Sql, id: number, kind: "image" | "thumb" 
   return r?.b ? { bytes: r.b, status: r.status } : null
 }
 
-/** What is left of a canvas he scraped down: its title and when. */
-export async function destroyedRecord(sql: Sql, id: number): Promise<{ title: string; begunDay: string; endedDay: string | null; sittings: number } | null> {
+/** What is left of a canvas he scraped down: its title and when, and whether that was lived live. */
+export async function destroyedRecord(sql: Sql, id: number): Promise<{ title: string; begunDay: string; endedDay: string | null; sittings: number; lived: Lived } | null> {
   if (!Number.isSafeInteger(id) || id <= 0) return null
-  const [r] = await sql<{ title: string; begun_day: string; ended_day: string | null; sittings: number }[]>`
-    select title, begun_day::text, ended_day::text, sittings from public.canvases where id = ${id} and status = 'destroyed'`
-  return r ? { title: r.title, begunDay: r.begun_day, endedDay: r.ended_day, sittings: r.sittings } : null
+  const [r] = await sql<{ title: string; begun_day: string; ended_day: string | null; sittings: number; begun_before: boolean; ended_before: boolean }[]>`
+    with w as (select live_since from public.world where id = 1)
+    select title, begun_day::text, ended_day::text, sittings,
+      ((select live_since from w) is null or begun_at < (select live_since from w)) as begun_before,
+      ((select live_since from w) is null or coalesce(ended_at, begun_at) < (select live_since from w)) as ended_before
+    from public.canvases where id = ${id} and status = 'destroyed'`
+  if (!r) return null
+  const lived: Lived = r.ended_before ? "rehearsal" : r.begun_before ? "part" : "live"
+  return { title: r.title, begunDay: r.begun_day, endedDay: r.ended_day, sittings: r.sittings, lived }
 }
