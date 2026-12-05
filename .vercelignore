@@ -8,3 +8,6 @@
 /.scratch
 /.venv
 /tests
+# Records and evidence, never read by the site or the tick
+/docs
+/phase0
