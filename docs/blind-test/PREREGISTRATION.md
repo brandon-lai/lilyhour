@@ -40,6 +40,7 @@ Every image goes through `scripts/blind-test/prepare.ts`:
 | Round | Engine commit | Key SHA-256 |
 |---|---|---|
 | 1 | `dd2e884` (the commit adding this file changes no engine output) | `417b871cfd3d402e438f3cd30d4f2129b712d99c241886ad895510af2ba7aeb9` |
+| 2 | `7655234` (engine revision 1) | `3d4357dbdf1f391d47850d3f8d3aa70caa27e5e742c7066d3c686ee13658b2f7` |
 
 Later rounds add a row here, committed before that round's judging.
 
@@ -47,6 +48,12 @@ Disclosure: before round 1 the engine was tuned by eye and by measurement. Part 
 measurement was lightness and chroma statistics from the Art Institute's *Water Lilies*
 (1906), which is also in the museum set. No judge was consulted before round 1, so none of
 that tuning counts as a revision.
+
+Disclosure for round 2, added with its row: revision 1 answers round 1's written critique, as
+this design intends, and it was also tuned against all six museum works in the set. Their
+texture, value and chroma statistics at the judged size were the targets, and 1:1 crops of
+them were compared with the engine's paintings by eye. No judge was consulted between rounds,
+and the design, questions and thresholds above are unchanged.
 
 ## The judges
 
