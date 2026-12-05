@@ -1,0 +1,117 @@
+{
+  "round": "2",
+  "seed": 2026120402,
+  "width": 1024,
+  "height": 768,
+  "quality": 88,
+  "items": [
+    {
+      "image": "01.jpg",
+      "kind": "museum",
+      "source": "aic-4887",
+      "sha256": "0a198a7f6863531e770419dcbf6a41dad13a234197ae1b52e3c69771819773c6"
+    },
+    {
+      "image": "02.jpg",
+      "kind": "museum",
+      "source": "met-437683",
+      "sha256": "a8eaa899b66912cbba7a902c2de2ecfddee544b3f734ad47f346ca2b465726c6"
+    },
+    {
+      "image": "03.jpg",
+      "kind": "museum",
+      "source": "aic-16554",
+      "sha256": "1f9402da9d8620b976cc1dbce48e8c97641a99f30e85fdd683dcaa2424299a1c"
+    },
+    {
+      "image": "04.jpg",
+      "kind": "museum",
+      "source": "aic-16568",
+      "sha256": "8508de7d5f1a2a9d36b30eb5d40f5d7bf23928afe18388862e77000cca4ca8ee"
+    },
+    {
+      "image": "05.jpg",
+      "kind": "engine",
+      "source": "garden-house",
+      "sha256": "e8b3e0dec7055057391f0455e8ab925229da4ed860567beb9055f15e94a48f53"
+    },
+    {
+      "image": "06.jpg",
+      "kind": "museum",
+      "source": "met-901617",
+      "sha256": "e92fab38fa8a8dbc81a26a5726ea64596d35ef21cc3c5990594c1f7a2cee0cb7"
+    },
+    {
+      "image": "07.jpg",
+      "kind": "filter",
+      "source": "pond-willows",
+      "sha256": "ebb36f8e9a04698634bbfab659afaac8093faa154de62823785499765549cbe7"
+    },
+    {
+      "image": "08.jpg",
+      "kind": "filter",
+      "source": "pond-willow-reflection",
+      "sha256": "c7f1b0b3646820e81c2ff6af3ae977b643800f571bf0935fac778c0b1a3e1eb6"
+    },
+    {
+      "image": "09.jpg",
+      "kind": "filter",
+      "source": "garden-blossom",
+      "sha256": "e80cf1df9a89266ca55fd48192c420f438b0cea35c8884f7e8e7a6933941819c"
+    },
+    {
+      "image": "10.jpg",
+      "kind": "filter",
+      "source": "garden-house",
+      "sha256": "d107fca8b8edc9fb550cf13724cb700369870a636e49b13097191759b598271e"
+    },
+    {
+      "image": "11.jpg",
+      "kind": "engine",
+      "source": "pond-lilypads",
+      "sha256": "a1eec6b3fb59a713ff1e075732aeed41749fe04f5e471b3f8bddae9fa6a50eec"
+    },
+    {
+      "image": "12.jpg",
+      "kind": "engine",
+      "source": "pond-willow-reflection",
+      "sha256": "862630d013024dca9dafb993ec858070198b9ad5ed92390867a51e24e849d118"
+    },
+    {
+      "image": "13.jpg",
+      "kind": "museum",
+      "source": "aic-4783",
+      "sha256": "bff5e5d1bfb28a57a9b2fef280194bd4b09e2bbbde72bb893a5de2222183185c"
+    },
+    {
+      "image": "14.jpg",
+      "kind": "engine",
+      "source": "garden-allee",
+      "sha256": "5b42f7f056de536ad3d318bdda8aa10e3ba250aa0c170b7d841237f6a5102cf0"
+    },
+    {
+      "image": "15.jpg",
+      "kind": "engine",
+      "source": "pond-willows",
+      "sha256": "4a61f4fac3c1e3d99f4623ebf116c378afb575e196bbb66ae55538977c677e5d"
+    },
+    {
+      "image": "16.jpg",
+      "kind": "filter",
+      "source": "garden-allee",
+      "sha256": "e6bf5af428ea6d087d19a2911f818d3c46b601e7167ad5d420b57be1167e8af5"
+    },
+    {
+      "image": "17.jpg",
+      "kind": "engine",
+      "source": "garden-blossom",
+      "sha256": "801c119258ec7dc7381658ea565b1bc467b0d54bdf5d77ea61dd876aa9d5e330"
+    },
+    {
+      "image": "18.jpg",
+      "kind": "filter",
+      "source": "pond-lilypads",
+      "sha256": "04931eb8437e8ed9ea5c1ed2571b9b8aea8bec82c0219311e57f03edf1a3253b"
+    }
+  ]
+}

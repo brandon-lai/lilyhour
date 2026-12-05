@@ -1,0 +1,240 @@
+{
+  "judges": 3,
+  "yesRate": {
+    "engine": 0.8888888888888888,
+    "filter": 0.1111111111111111,
+    "museum": 0.8333333333333334
+  },
+  "q2PickedAsComputer": {
+    "engine": 0.8888888888888888,
+    "filter": 0.8888888888888888,
+    "museum": 0.2222222222222222
+  },
+  "checks": {
+    "validity": {
+      "museumYes": "0.833 >= 0.8",
+      "museumOverFilter": "0.722 >= 0.3",
+      "valid": true
+    },
+    "gate": {
+      "engineYes": "0.889 >= 0.75",
+      "engineOverFilter": "0.778 >= 0.4",
+      "pass": true
+    }
+  },
+  "verdict": "pass",
+  "perJudge": [
+    {
+      "judge": "claude-sonnet-5.5",
+      "unclear": 0,
+      "yesRate": {
+        "engine": 1,
+        "filter": 0,
+        "museum": 1
+      },
+      "q2Picks": [
+        5,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "q2PickedAsComputer": {
+        "engine": 1,
+        "filter": 1,
+        "museum": 0
+      }
+    },
+    {
+      "judge": "gemini-4-argon",
+      "unclear": 0,
+      "yesRate": {
+        "engine": 0.6666666666666666,
+        "filter": 0.3333333333333333,
+        "museum": 0.5
+      },
+      "q2Picks": [
+        1,
+        2,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        13,
+        15,
+        17
+      ],
+      "q2PickedAsComputer": {
+        "engine": 0.6666666666666666,
+        "filter": 0.6666666666666666,
+        "museum": 0.6666666666666666
+      }
+    },
+    {
+      "judge": "gpt-6.2-sol",
+      "unclear": 0,
+      "yesRate": {
+        "engine": 1,
+        "filter": 0,
+        "museum": 1
+      },
+      "q2Picks": [
+        5,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "q2PickedAsComputer": {
+        "engine": 1,
+        "filter": 1,
+        "museum": 0
+      }
+    }
+  ],
+  "perImage": {
+    "01.jpg": {
+      "kind": "museum",
+      "source": "aic-4887",
+      "yes": 2,
+      "judged": 3,
+      "pickedAsComputer": 1
+    },
+    "02.jpg": {
+      "kind": "museum",
+      "source": "met-437683",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 1
+    },
+    "03.jpg": {
+      "kind": "museum",
+      "source": "aic-16554",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 0
+    },
+    "04.jpg": {
+      "kind": "museum",
+      "source": "aic-16568",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 0
+    },
+    "05.jpg": {
+      "kind": "engine",
+      "source": "garden-house",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "06.jpg": {
+      "kind": "museum",
+      "source": "met-901617",
+      "yes": 2,
+      "judged": 3,
+      "pickedAsComputer": 1
+    },
+    "07.jpg": {
+      "kind": "filter",
+      "source": "pond-willows",
+      "yes": 0,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "08.jpg": {
+      "kind": "filter",
+      "source": "pond-willow-reflection",
+      "yes": 0,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "09.jpg": {
+      "kind": "filter",
+      "source": "garden-blossom",
+      "yes": 0,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "10.jpg": {
+      "kind": "filter",
+      "source": "garden-house",
+      "yes": 0,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "11.jpg": {
+      "kind": "engine",
+      "source": "pond-lilypads",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "12.jpg": {
+      "kind": "engine",
+      "source": "pond-willow-reflection",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 2
+    },
+    "13.jpg": {
+      "kind": "museum",
+      "source": "aic-4783",
+      "yes": 2,
+      "judged": 3,
+      "pickedAsComputer": 1
+    },
+    "14.jpg": {
+      "kind": "engine",
+      "source": "garden-allee",
+      "yes": 3,
+      "judged": 3,
+      "pickedAsComputer": 2
+    },
+    "15.jpg": {
+      "kind": "engine",
+      "source": "pond-willows",
+      "yes": 2,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "16.jpg": {
+      "kind": "filter",
+      "source": "garden-allee",
+      "yes": 1,
+      "judged": 3,
+      "pickedAsComputer": 2
+    },
+    "17.jpg": {
+      "kind": "engine",
+      "source": "garden-blossom",
+      "yes": 2,
+      "judged": 3,
+      "pickedAsComputer": 3
+    },
+    "18.jpg": {
+      "kind": "filter",
+      "source": "pond-lilypads",
+      "yes": 1,
+      "judged": 3,
+      "pickedAsComputer": 2
+    }
+  }
+}
