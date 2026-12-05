@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 
-import { count, givernyClock, givernyDate, mindShort, plural, realDay } from "@/lib/format"
+import { count, givernyClock, givernyDate, mindShort, plural, realDay, shortDay } from "@/lib/format"
 import { FAIL_STREAK, health, type Health } from "@/lib/server/health"
 import { db, hasDatabase } from "@/lib/sim/db"
 import { cn } from "@/lib/utils"
@@ -106,6 +106,25 @@ function Report({ h }: { h: Health }) {
         >
           ${h.cost.hostingUsd.toFixed(2)}
         </Row>
+        {h.week ? (
+          <Row
+            term="His week"
+            note={`Painted on ${plural(h.week.daysPainted, "day")} since ${h.week.since === h.liveSince ? "he went live" : "this day last week"}, ${at(h.week.since)}. Canvases count by the day they left the easel.`}
+          >
+            {`${count(h.week.begun)} begun, ${count(h.week.finished)} finished, ${count(h.week.abandoned)} given up, ${count(h.week.destroyed)} destroyed`}
+          </Row>
+        ) : null}
+        {h.days.length ? (
+          <Row term="Cost per day" note="Each day in Giverny, by the hours each tick lived through. AI Credits stay at zero while the simple mind runs.">
+            <ul className="space-y-0.5">
+              {h.days.map((d) => (
+                <li key={d.day} className="pl-[2ch] -indent-[2ch]">
+                  {`${shortDay(d.day)}: ${d.credits.toFixed(2)} credits, ${d.cpuSeconds.toFixed(1)} s compute, ${plural(d.ticks, "tick")}, ${plural(d.errors, "error")}`}
+                </li>
+              ))}
+            </ul>
+          </Row>
+        ) : null}
         <Row term="His world" note={h.world ? `Run to ${at(h.world.simAt)}; next step due at ${at(h.world.nextTickAt)}` : undefined}>
           {h.world ? (h.world.behindMinutes <= 5 ? "Up to date" : `${plural(h.world.behindMinutes, "minute")} behind`) : "Not created"}
         </Row>

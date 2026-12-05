@@ -189,6 +189,7 @@ test("when he gives a canvas up or destroys one, the world carries it out", { sk
   const rows = () => sql<Row[]>`select c.id, c.status, c.image, c.log, c.ended_day::text, (select count(*)::int from public.canvas_strokes s where s.canvas_id = c.id) as strokes from public.canvases c order by c.id`
 
   let now = await simAt()
+  const start = now
   let given: Row | undefined
   for (let i = 0; i < 96 && !given; i++) {
     now += H
@@ -217,4 +218,14 @@ test("when he gives a canvas up or destroys one, the world carries it out", { sk
   assert.ok(gone.ended_day)
   const [m] = await sql<{ n: number }[]>`select count(*)::int as n from public.memories where kind = 'action' and text like 'Destroyed %' and canvas_id = ${given.id}`
   assert.equal(m.n, 1, "he does not remember destroying it")
+
+  // the health check's week counts what he destroyed, and agrees with his own memory of doing it
+  await sql`update public.world set live_since = ${new Date(start)}`
+  const h = await health(sql, new Date(now))
+  await sql`update public.world set live_since = null`
+  const [acts] = await sql<{ n: number }[]>`select count(*)::int as n from public.memories where kind = 'action' and text like 'Destroyed %' and at >= ${new Date(start)}`
+  assert.ok(h.week, "no week once he is live")
+  assert.ok(h.week.destroyed >= 1)
+  assert.equal(h.week.destroyed, acts.n)
+  assert.ok(h.days.length > 0 && h.days[0].ticks > 0, "no cost for the day he is in")
 })

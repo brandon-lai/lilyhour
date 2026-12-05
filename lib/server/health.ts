@@ -3,7 +3,7 @@
 // changing (every deploy that touches the world counts as a fix), and any recorded intervention.
 import { CORE_HASH } from "../mind/identity"
 import { DAILY_CREDIT_CAP } from "../mind"
-import { atLocal, local } from "../world/clock"
+import { addDays, atLocal, local } from "../world/clock"
 import { CODE_HASH } from "../sim/code-hash.generated"
 import type { Sql } from "../sim/db"
 
@@ -38,6 +38,14 @@ export interface Health {
   cost: { creditsToday: number; creditsLast30Days: number; hostingUsd: 0; cpuSecondsLast30Days: number }
   noFix: { days: number; since: string; reason: "went live" | "world code changed" | "intervention" } | null
   lastIntervention: { at: string; what: string } | null
+  /**
+   * The PRD's success metrics the world can count for itself, over the last seven days in Giverny
+   * (or since he went live, if that is sooner). Canvases count by the day they came off the easel;
+   * one he gave up and later destroyed counts as destroyed.
+   */
+  week: { since: string; begun: number; finished: number; abandoned: number; destroyed: number; daysPainted: number } | null
+  /** Cost per sim-day: each of the last seven days in Giverny, newest first, by the day each tick lived through. */
+  days: { day: string; ticks: number; errors: number; credits: number; cpuSeconds: number }[]
   code: { deployed: string; ticking: string | null; identityCoreUnchanged: boolean | null }
   cron: { lastRun: string | null; status: string | null } | null
 }
@@ -63,6 +71,28 @@ export async function health(sql: Sql, now = new Date()): Promise<Health> {
     where not busy and finished_at is not null and not ok
       and started_at > (select coalesce(max(started_at), '-infinity') from public.ticks where not busy and finished_at is not null and ok and status is distinct from 'recovered')`
   const [iv] = await sql<{ at: Date; what: string }[]>`select at, what from public.interventions order by at desc limit 1`
+  const weekStart = atLocal(addDays(l.day, -6), 0)
+  // the sim time a tick lived through, so a catch-up after an outage is charged to the day it caught up
+  const days = await sql<{ day: string; ticks: number; errors: number; credits: string; cpu_ms: number }[]>`
+    select to_char((coalesce(sim_from, started_at) at time zone 'Europe/Paris')::date, 'YYYY-MM-DD') as day,
+      count(*) filter (where not busy)::int as ticks,
+      count(*) filter (where not ok and not busy and finished_at is not null)::int as errors,
+      coalesce(sum(credits), 0)::text as credits, coalesce(sum(cpu_ms), 0)::int as cpu_ms
+    from public.ticks where coalesce(sim_from, started_at) >= ${weekStart} and coalesce(sim_from, started_at) <= ${now}
+    group by 1 order by 1 desc`
+  let week: Health["week"] = null
+  if (w?.live_since) {
+    const since = new Date(Math.max(weekStart.getTime(), new Date(w.live_since).getTime()))
+    const [c] = await sql<{ begun: number; finished: number; abandoned: number; destroyed: number }[]>`
+      select count(*) filter (where begun_at >= ${since})::int as begun,
+        count(*) filter (where status = 'finished' and ended_at >= ${since})::int as finished,
+        count(*) filter (where status = 'abandoned' and ended_at >= ${since})::int as abandoned,
+        count(*) filter (where status = 'destroyed' and ended_at >= ${since})::int as destroyed
+      from public.canvases where begun_at <= ${now}`
+    const [p] = await sql<{ n: number }[]>`
+      select count(distinct day)::int as n from public.sittings where started_at >= ${since} and started_at <= ${now}`
+    week = { since: since.toISOString(), ...c, daysPainted: p.n }
+  }
   let cron: Health["cron"] = null
   try {
     const [c] = await sql<{ start_time: Date | null; status: string | null }[]>`
@@ -98,6 +128,8 @@ export async function health(sql: Sql, now = new Date()): Promise<Health> {
     cost: { creditsToday: Number(t.credits), creditsLast30Days: Number(m.credits), hostingUsd: 0, cpuSecondsLast30Days: Math.round(m.cpu_ms / 1000) },
     noFix,
     lastIntervention: iv ? { at: new Date(iv.at).toISOString(), what: iv.what } : null,
+    week,
+    days: days.map((d) => ({ day: d.day, ticks: d.ticks, errors: d.errors, credits: Number(d.credits), cpuSeconds: Math.round(d.cpu_ms / 100) / 10 })),
     code: { deployed: CODE_HASH, ticking: w?.code_hash ?? null, identityCoreUnchanged: w ? w.core_hash === CORE_HASH : null },
     cron,
   }
