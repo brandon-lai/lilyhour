@@ -10,14 +10,14 @@ import { seasonWords } from "../world/season"
 import { skyOf, weatherLine, type WeatherHour } from "../world/weather"
 import { PALETTE_1903, PASS_COUNT } from "../engine/painter"
 import { exert, feelings, jolt, mood, type Needs } from "../mind/needs"
-import { bandAt, familyOf, FAMILY_WORDS, sameEffect, seriesKey, sunMinutes, viewNote } from "../mind/perceive"
-import { canPaintNow, MOTIF_WORDS, seeded, SimpleMind } from "../mind/simple"
+import { bandAt, familyOf, FAMILY_WORDS, journalTime, PAINT_LIGHT, paintableAt, sameEffect, seriesKey, sunMinutes, viewNote, wetSky } from "../mind/perceive"
+import { canPaintNow, JUDGE, MOTIF_WORDS, seeded, SimpleMind } from "../mind/simple"
 import { checkJournal } from "../mind/journal-check"
 import { CORE_HASH } from "../mind/identity"
 import { OFFERED, type CanvasNote, type DaySummary, type Decision, type Judgement, type Light, type Look, type Mind, type PaintIntent, type Perception, type Provenance, type StepBackNote, type ViewNote } from "../mind/types"
 import { DAILY_CREDIT_CAP } from "../mind"
 import type { Sql } from "./db"
-import { bedMinute, eventsAt, nextBell, wakeAt, type Act, type Meal, type PendingDecision, type WorldState } from "./state"
+import { bedMinute, eventsAt, nextBell, nextMeal, wakeAt, wakeMinute, type Act, type Meal, type PendingDecision, type WorldState } from "./state"
 import { activeBeliefs, beliefCount, canvasById, consolidate, holdLease, journalsBefore, knownCanvases, memoriesOfDay, remember, retrieve, saveWorld, updateBeliefs, upsertDay, type CanvasRow } from "./store"
 import { archive, engineIntent, lookImage, openJob, referenceView, renderForArchive, saveChunk, stepBackLook, storedLog, targetFor, type LiveJob } from "./paint"
 
@@ -175,6 +175,7 @@ export async function perceive(ctx: Ctx, at: Date, view?: ViewNote): Promise<Per
     sunset: set,
     seasonWords: seasonWords(e.season, l.minute),
     events: eventsAt(s, at),
+    nextBell: ((m) => m && { meal: m.meal, in: Math.round(minutesBetween(at, m.at)) })(nextMeal(s, at)),
     needs: s.needs,
     feelings: feelings(s.needs),
     mood: mood(s.needs),
@@ -426,6 +427,11 @@ async function validate(ctx: Ctx, d: Decision, p: Perception): Promise<PendingDe
     case "rest":
       if (d.target === "bed" && !p.events.includes("bedtime") && p.needs.energy > 0.15) return { ...d, target: p.place, minutes }
       return { ...d, minutes }
+    case "write":
+      // write is the day's journal: one entry, kept in the evening (or at bedtime in the long days)
+      if (p.wroteToday) return refuse("today's journal is written")
+      if (!journalTime(p.minute, p.sunset) && !p.events.includes("bedtime")) return refuse("the journal waits for the evening")
+      return { ...d, target: "studio", minutes }
     default:
       return { ...d, minutes }
   }
@@ -482,7 +488,18 @@ async function daySummary(ctx: Ctx, day: string, at: Date): Promise<DaySummary> 
     activeBeliefs(ctx.sql),
   ])
   const progress = (a: number | null, b: number | null, minutes: number) => (a !== null && b !== null ? (a - b) / Math.max(0.5, minutes / 60) : 0)
-  const wl = ctx.hours.filter((h) => h.time.slice(0, 10) === day || local(new Date(h.time)).day === day).filter((_, i) => i % 4 === 2).map(weatherLineShort)
+  // the weather he lived through: from his waking to now, every three hours, each change once
+  const woke = wakeMinute(day)
+  const wl: string[] = []
+  let lastSky = ""
+  for (const h of [...ctx.hours].sort((a, b) => Date.parse(a.time) - Date.parse(b.time))) {
+    const hl = local(new Date(h.time))
+    if (hl.day !== day || hl.minute < woke || Date.parse(h.time) > at.getTime() || (hl.hh - Math.floor(woke / 60)) % 3 !== 0) continue
+    const sky = skyOf(h)
+    if (sky === lastSky) continue
+    lastSky = sky
+    wl.push(weatherLineShort(h))
+  }
   return {
     day,
     worldDate: worldDate(day),
@@ -517,6 +534,8 @@ async function night(ctx: Ctx, at: Date, writes: Write[]) {
   const flags = checkJournal({ text: [journal, refl.text].filter(Boolean).join(" "), earlier, beliefCount: nBeliefs, coreHash: core_hash })
   const sittings = sum.sittings.length
   const minutes = sum.sittings.reduce((a, x) => a + x.minutes, 0)
+  // a day he meant to paint and could not is still with him in the morning
+  if (s.plan?.paint && minutes < 20) s.needs = jolt(s.needs, { frustration: 0.1 })
   writes.push(async (tx) => {
     const { formed, retired } = await updateBeliefs(tx, day, refl.beliefs, refl.mind)
     for (const f of formed) await remember(tx, { at, day, kind: "belief", text: `I have come to think: ${f}`, importance: 7, mind: refl.mind })
@@ -584,6 +603,10 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
     lj = await openJob(ctx.sql, existing, view, seedOf(`${existing.id}:${iso(at)}`))
     intended = Number((existing.intent as { minutes?: number }).minutes ?? 60)
     dayIndex = Math.max(0, Math.round((Date.parse(l.day) - Date.parse(existing.begun_day)) / 86400000))
+    // going back to a canvas is a decision like any other, and its reason is kept (the first
+    // rehearsal kept only new canvases' reasons, so a day that broke its plan could not say why)
+    writes.push((tx) => remember(tx, { at, day: l.day, kind: "action", text: `Back to ${existing.title}. ${d.reason}`, importance: 4, mind: d.mind, canvasId: existing.id }))
+    ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} back to ${existing.title} (${d.mind}): ${d.reason}`)
   } else {
     const per = p ? { ...p, view: note } : await perceive(ctx, at, note)
     // a mind that can look gets the scene from the easel; the simple mind works from the numbers
@@ -606,9 +629,9 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
       s.sitting!.canvasId = row.id
       s.act.target = `canvas:${row.id}`
       s.act.canvasId = row.id
-      await remember(tx, { at, day: l.day, kind: "intent", text: `Began a canvas: ${pi.text}`, importance: 6, mind: pi.mind, canvasId: row.id })
+      await remember(tx, { at, day: l.day, kind: "intent", text: `Began ${title}. ${thought}`, importance: 6, mind: pi.mind, canvasId: row.id })
     })
-    ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} new canvas ${title} (${pi.mind}): ${pi.text}`)
+    ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} new canvas ${title} (${d.mind}/${pi.mind}): ${d.reason} ${pi.text}`)
   }
   ctx.live = lj
   const err0 = lj.job.stepBack().error
@@ -618,7 +641,7 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
     sittingId: 0,
     startedAt: iso(at),
     intended,
-    nextStepBack: iso(minDate(first, nextBell(s, at))),
+    nextStepBack: iso(minDate(first, nextBell(s, at), lightEnds(at))),
     stepBacks: 0,
     errStart: err0,
     before: err0,
@@ -646,6 +669,19 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
 }
 
 const REFRESH_MIN = 15
+
+/** When the light to paint by ends today: the world calls a step-back then, as a meal bell does. */
+function lightEnds(at: Date): Date {
+  const l = local(at)
+  return atLocal(l.day, sunMinutes(l.day).set + PAINT_LIGHT.afterSet)
+}
+
+/** Light and weather to paint in at an instant (the same rule as canPaintNow, from the world's side). */
+function paintableNow(ctx: Ctx, at: Date): boolean {
+  const l = local(at)
+  const { rise, set } = sunMinutes(l.day)
+  return paintableAt(l.minute, rise, set, skyOf(env(ctx, at).weather))
+}
 
 async function paintStep(ctx: Ctx): Promise<StepResult> {
   const s = ctx.state
@@ -677,6 +713,8 @@ async function paintStep(ctx: Ctx): Promise<StepResult> {
     lj.job.target = targetFor(referenceView(lj.motif, env(ctx, at)), lj.job.intent)
     sit.renderedAt = iso(at)
   }
+  // rain (or the dark) between step-backs: he steps back now, and the world allows no more strokes
+  if (!paintableNow(ctx, at) && Date.parse(sit.nextStepBack) > at.getTime()) sit.nextStepBack = iso(at)
   // every tick lays at least one chunk, however long opening the canvas took
   if (!opened && ctx.paintMs >= ctx.paintBudgetMs) return "budget"
   const startedAt = new Date(sit.startedAt)
@@ -749,6 +787,8 @@ async function stepBack(ctx: Ctx, lj: LiveJob, at: Date, writes: Write[], spent:
   let j: Judgement = await ask(ctx, ctx.minds.strong, (m) => m.judge(p, note, m === ctx.simple ? undefined : look))
   // World rules on a verdict. They never finish, abandon or destroy anything for him: where a
   // verdict cannot be carried out, the neutral outcome (stop for today) stands in.
+  const paintable = canPaintNow(p)
+  if (!paintable && (j.verdict === "continue" || j.verdict === "change" || j.verdict === "scrape")) j = { ...j, verdict: "stop", words: `${j.words} (${wetSky(p.sky) ? "The rain came on" : "The light had gone"}; the easel came in.)` }
   if (j.verdict === "finish" && sb.coverage < 0.6) j = { ...j, verdict: "stop", words: `${j.words} (Not covered enough to call finished; left for another day.)` }
   if (j.verdict === "scrape" && sit.scraped) j = { ...j, verdict: "change", change: { looser: 0.08 } }
   if (j.verdict === "change" && sit.changes >= 3) j = { ...j, verdict: "stop", words: `${j.words} (Enough changes for one sitting.)` }
@@ -759,11 +799,16 @@ async function stepBack(ctx: Ctx, lj: LiveJob, at: Date, writes: Write[], spent:
   const entry = { at: iso(at), coverage: +sb.coverage.toFixed(3), error: +sb.error.toFixed(4), verdict: j.verdict, words: j.words, mind: j.mind }
   writes.push((tx) => tx`update public.sittings set step_backs = step_backs || ${tx.json([entry] as never)} where id = ${sit.sittingId}`.then(() => {}))
   s.needs = jolt(s.needs, gain > 0.004 ? { satisfaction: 0.04, inspiration: 0.02, frustration: -0.02 } : { frustration: 0.06, satisfaction: -0.02 })
+  // What galled him most, by his letters: the effect gone before the canvas was, and canvases
+  // that will not come however often he goes back to them. (In the first rehearsal frustration
+  // never rose above 0.17, so giving a canvas up was never even a thought.)
+  if (j.verdict !== "finish" && (!note.lightMatches || !paintable)) s.needs = jolt(s.needs, { frustration: wetSky(p.sky) ? 0.1 : 0.07, satisfaction: -0.02 })
+  if (row.sittings >= 3 && sb.error > JUDGE.poor) s.needs = jolt(s.needs, { frustration: 0.03 })
   const l = local(at)
   ctx.log(`${l.day} ${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")} step back ${row.title}: cov ${sb.coverage.toFixed(2)} err ${sb.error.toFixed(4)} (${gain >= 0 ? "-" : "+"}${Math.abs(gain).toFixed(4)}) -> ${j.verdict} (${j.mind}) ${j.words}`)
   const again = () => {
     sit.before = sb.error
-    sit.nextStepBack = iso(minDate(addMin(at, 30 + Math.floor(seeded(`sb:${iso(at)}`)() * 16)), nextBell(s, at)))
+    sit.nextStepBack = iso(minDate(addMin(at, 30 + Math.floor(seeded(`sb:${iso(at)}`)() * 16)), nextBell(s, at), lightEnds(at)))
   }
   switch (j.verdict) {
     case "continue":

@@ -13,6 +13,41 @@ export function sunMinutes(day: string): { rise: number; set: number } {
   return { rise: local(t.rise).minute, set: local(t.set).minute }
 }
 
+/**
+ * Light to paint by, a world rule: from a quarter of an hour before sunrise to ten minutes after
+ * sunset, and never in rain or snow. (The first rehearsal used "the sun above -3 degrees" and only
+ * checked it at step-backs, half an hour apart, so dusk sittings ran on to six in the dark.)
+ */
+export const PAINT_LIGHT = { beforeRise: 15, afterSet: 10 } as const
+const WET: Sky[] = ["rain", "heavy rain", "storm", "snow"]
+
+// The window is [rise - 15, set + 10): the world calls the light's end at set + 10 exactly, and in
+// the second rehearsal an inclusive end left that minute "paintable", so step-backs fired six
+// times at the same minute with nothing painted between them.
+export function paintableAt(minute: number, rise: number, set: number, sky: Sky): boolean {
+  if (minute < rise - PAINT_LIGHT.beforeRise || minute >= set + PAINT_LIGHT.afterSet) return false
+  return !WET.includes(sky)
+}
+
+/** Minutes of painting light left today (0 once it has gone). */
+export function lightLeft(minute: number, set: number): number {
+  return Math.max(0, set + PAINT_LIGHT.afterSet - minute)
+}
+
+/** Whether the rain (not the dark) is what keeps him from the easel. */
+export function wetSky(sky: Sky): boolean {
+  return WET.includes(sky)
+}
+
+/**
+ * The day's journal is kept in the evening: from sunset, or from the dinner hour in the long
+ * days of summer, when the sun is still up at bedtime. (In the first rehearsal he could write
+ * "the day" at half past six in the morning, with the afternoon's weather already in it.)
+ */
+export function journalTime(minute: number, sunset: number): boolean {
+  return minute >= Math.min(sunset, 19 * 60)
+}
+
 export function bandAt(minute: number, rise: number, set: number): Band {
   if (minute < rise - 60 || minute > set + 60) return "night"
   if (minute < rise + 30) return "dawn"

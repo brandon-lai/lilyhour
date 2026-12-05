@@ -8,8 +8,9 @@ export class Timelapse {
   readonly header: LogHeader
   readonly events: LogEvent[]
   readonly totalStrokes: number
-  readonly canvas: PaintCanvas
+  canvas: PaintCanvas
   readonly rgba: Uint8ClampedArray
+  private readonly scale: number
   /** index of the next event to apply */
   private next = 0
   /** strokes applied so far */
@@ -26,9 +27,28 @@ export class Timelapse {
     let n = 0
     for (const e of events) if (e.type === "stroke") n++
     this.totalStrokes = n
+    this.scale = scale
     this.canvas = new PaintCanvas(header.canonW, header.canonH, scale)
     this.rgba = new Uint8ClampedArray(this.canvas.w * this.canvas.h * 4)
     this.canvas.render(this.rgba)
+  }
+
+  /**
+   * Bring the canvas to exactly `n` strokes, for a scrubber. Forward paints on from where it is;
+   * back starts again from the bare canvas, which the archive check proves lands on the same pixels.
+   */
+  seek(n: number): void {
+    const target = Math.max(0, Math.min(this.totalStrokes, Math.floor(n)))
+    if (target < this.strokes) {
+      this.canvas = new PaintCanvas(this.header.canonW, this.header.canonH, this.scale)
+      this.canvas.render(this.rgba)
+      this.next = 0
+      this.strokes = 0
+      this.day = 0
+      this.minute = 0
+      this.pass = 0
+    }
+    if (target > this.strokes) this.advance(target - this.strokes)
   }
 
   get done(): boolean {

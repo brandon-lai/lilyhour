@@ -8,7 +8,7 @@
 // destroyed canvases happen only when his state makes them likely and the draw goes that way.
 import { PALETTE_1903 } from "../engine/painter"
 import { MOTIFS } from "../world/garden"
-import { BAND_WORDS, FAMILY_WORDS, clockWords, sameEffect } from "./perceive"
+import { BAND_WORDS, FAMILY_WORDS, clockWords, journalTime, lightLeft, paintableAt, sameEffect, wetSky } from "./perceive"
 import type { Band, BeliefNote, CanvasNote, DayPlan, DaySummary, Decision, Family, Judgement, Mind, PaintIntent, Perception, PlanItem, Reflection, StepBackNote, ViewNote } from "./types"
 
 /** Short names for the motifs, as he would say them. */
@@ -106,12 +106,19 @@ function weatherNow(p: Perception): string {
 
 /** Can he paint at all now? The world enforces this too. */
 export function canPaintNow(p: Perception): boolean {
-  if (!p.daylight) return false
-  return !(p.sky === "rain" || p.sky === "heavy rain" || p.sky === "storm" || p.sky === "snow")
+  return paintableAt(p.minute, p.sunrise, p.sunset, p.sky)
 }
 
 /** How much each sky pulls him outside to paint. */
 const SKY_PULL: Record<Family, number> = { sun: 0.2, broken: 0.15, grey: 0.05, mist: 0.25, rain: -0.45, snow: 0.05 }
+
+/**
+ * The odds that a better sky turns a day planned without painting, by why it was planned so. A
+ * day kept in for the rain turns easily when the rain stops; a day off because the work was going
+ * badly hardly turns at all. (The first rehearsal turned six such days in nine: any brighter sky
+ * sent him to the easel, and his plans stopped meaning anything.)
+ */
+const TURN_ODDS: Record<NonNullable<DayPlan["rest"]>, number> = { rain: 0.6, off: 0.35, tired: 0.2, frustration: 0.12 }
 
 /** What he tells himself when the sky changes a day he had planned without painting. */
 const CHANGED_MIND: Record<Family, string> = {
@@ -163,10 +170,12 @@ export class SimpleMind implements Mind {
         else items.push({ band, verb: "paint", motif: m.id, family: fam })
       }
     } else {
-      items.push({ band: "early", verb: fam === "rain" ? "write" : pick(r, ["garden", "walk", "look"] as const) })
-      items.push({ band: "late", verb: pick(r, ["rest", "write", "look"] as const) })
+      // the journal waits for the evening, so a day kept in begins with the canvases in the studio
+      items.push({ band: "early", verb: fam === "rain" ? "look" : pick(r, ["garden", "walk", "look"] as const) })
+      items.push({ band: "late", verb: pick(r, ["rest", "garden", "look"] as const) })
     }
 
+    let rest: DayPlan["rest"]
     const lines: string[] = []
     lines.push(`${weekday(p.day)}. Up at ${clockWords(p.minute)}. ${weatherNow(p)}.`)
     if (paint) {
@@ -179,16 +188,20 @@ export class SimpleMind implements Mind {
       lines.push(`${cond}: ${parts.join("; ")}.`)
       if (items.some((i) => i.verb === "garden")) lines.push("The garden at the end of the day.")
     } else if (fam === "rain") {
-      lines.push(pick(r, ["No painting today. Letters and the studio.", "Nothing to be done outside. The studio, and patience.", "A day lost to the rain. I will look over the canvases."]))
+      rest = "rain"
+      lines.push(pick(r, ["No painting today. The studio, and the newspapers.", "Nothing to be done outside. The studio, and patience.", "A day lost to the rain. I will look over the canvases."]))
     } else if (n.frustration > 0.6) {
+      rest = "frustration"
       lines.push(pick(r, ["I will not touch a brush today. Everything I did this week is bad.", "No painting. I need a day away from it before I ruin more.", "Leave it all alone today."]))
     } else if (n.energy < 0.4) {
+      rest = "tired"
       lines.push(pick(r, ["Tired. A day in the garden, and no painting.", "I will rest today; the pond can wait."]))
     } else {
+      rest = "off"
       lines.push(pick(r, ["No painting today. I will walk round the pond and look.", "A day off. The garden first.", "I will let the canvases rest today."]))
     }
     lines.push("Lunch at half past eleven.")
-    return { paint, items, text: lines.join(" "), mind: "simple", family: fam }
+    return { paint, items, text: lines.join(" "), mind: "simple", family: fam, ...(rest ? { rest } : {}) }
   }
 
   async decide(p: Perception): Promise<Decision> {
@@ -218,11 +231,18 @@ export class SimpleMind implements Mind {
       // A day planned without painting holds unless the sky has turned since the morning; then
       // he may change his mind, and says why. (Before this, a "no painting today" morning could
       // end in five sittings under the same white sky, which reads as nonsense in his journal.)
-      const turned = !!plan && !plan.paint && plan.family !== undefined && plan.family !== p.family && SKY_PULL[p.family] > SKY_PULL[plan.family]
+      // Whether a better sky turns the day is one decision per sky per day, not one at every
+      // choice, or a turned sky would wear any resolve down by the afternoon.
+      const better = !!plan && !plan.paint && plan.family !== undefined && plan.family !== p.family && SKY_PULL[p.family] > SKY_PULL[plan.family]
+      const odds = TURN_ODDS[plan?.rest ?? "off"] * (n.energy < 0.3 ? 0.5 : 1)
+      const turned = better && seeded(`turn:${p.day}:${p.family}`)() < odds
       if (plan && !plan.paint) base -= turned ? 0.35 : 1.2
       const why = turned ? `${CHANGED_MIND[p.family]} ` : plan && !plan.paint ? "I meant to leave the brushes alone today. I can't. " : ""
       if (p.paintedToday > 360) base -= 0.5
       if (p.band === "dawn" || p.band === "dusk") base -= 0.15
+      // Not worth setting up the easel for a few minutes before the light goes or the bell rings.
+      // (He went back to a canvas at 11:28 for two minutes before lunch in the second rehearsal.)
+      if (Math.min(lightLeft(p.minute, p.sunset), p.nextBell?.in ?? Infinity) < 10) base -= 1
       const here = lightNow(p)
       for (const c of p.canvases) {
         if (c.status !== "in_progress" || c.putAway || !sameEffect(c.light, here)) continue
@@ -257,9 +277,9 @@ export class SimpleMind implements Mind {
       const u = (n.frustration - 0.5) * 1.6 * badness - 0.1
       if (u > -0.2) opts.push({ verb: "destroy", target: `canvas:${c.id}`, minutes: 15, u, reason: `${canvasWords(c, p.day)[0].toUpperCase()}${canvasWords(c, p.day).slice(1)} is beyond saving.` })
     }
-    opts.push({ verb: "rest", target: p.place === "water-garden" ? "studio" : p.place, minutes: 30 + Math.floor(r() * 40), u: 0.12 + 0.9 * Math.max(0, 0.45 - n.energy) + 0.35 * n.strain, reason: n.energy < 0.35 ? "Tired." : "A rest, and a cigarette." })
-    const evening = p.minute > 17 * 60 && !p.daylight
-    if (!p.wroteToday) opts.push({ verb: "write", target: "studio", minutes: 20 + Math.floor(r() * 20), u: evening ? 0.7 : 0.08 + (p.family === "rain" ? 0.25 : 0), reason: evening ? "The day's notes." : "Some notes, while the weather is against me." })
+    opts.push({ verb: "rest", target: p.place === "water-garden" ? "studio" : p.place, minutes: 30 + Math.floor(r() * 40), u: 0.12 + 0.9 * Math.max(0, 0.45 - n.energy) + 0.35 * n.strain, reason: n.energy < 0.35 ? "Tired." : wetSky(p.sky) ? pick(r, ["Rain. The newspapers, and a cigarette.", "Rain on the windows. A cigarette and patience."]) : "A rest, and a cigarette." })
+    // the day's journal, in the evening (see journalTime)
+    if (!p.wroteToday && journalTime(p.minute, p.sunset)) opts.push({ verb: "write", target: "studio", minutes: 20 + Math.floor(r() * 20), u: 0.7, reason: "The day's notes." })
     if (!meal && n.hunger > 0.8) opts.push({ verb: "eat", target: "dining-room", minutes: 20, u: 0.5, reason: "Hungry." })
     return this.pickDecision(r, opts)
   }
@@ -339,7 +359,7 @@ export class SimpleMind implements Mind {
     const mk = (verdict: Judgement["verdict"], words: string, extra: Partial<Judgement> = {}): Judgement => ({ verdict, words, mind: "simple", ...extra })
     if (p.events.some((e) => e === "meal:lunch")) return mk("stop", "The bell for lunch. Leave it.")
     if (!s.lightMatches) return mk("stop", pick(r, ["The light has changed; it is another picture now. Tomorrow, if it comes back.", "The effect has gone. Put it away until it returns.", "That light is over for today."]))
-    if (!canPaintNow(p)) return mk("stop", "Rain on the canvas. In.")
+    if (!canPaintNow(p)) return mk("stop", wetSky(p.sky) ? "Rain on the canvas. In." : "The light has gone. In.")
     if (n.energy < 0.12 || n.strain > 0.85) return mk("stop", "My eyes are done for today.")
     if (n.hunger > 0.9) return mk("stop", "Starving. Enough.")
     // the plan has run its course: is it there?

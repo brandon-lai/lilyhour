@@ -15,7 +15,7 @@ import { PALETTE_1903 } from "../engine/painter"
 import { hhmm, local } from "../world/clock"
 import { MOTIFS, PLACES } from "../world/garden"
 import { coreText } from "./identity"
-import { BAND_WORDS, FAMILY_WORDS, sameEffect } from "./perceive"
+import { BAND_WORDS, FAMILY_WORDS, journalTime, lightLeft, sameEffect } from "./perceive"
 import { JUDGE, MOTIF_WORDS, canPaintNow, formBeliefs } from "./simple"
 import type { Band, DayPlan, DaySummary, Decision, Family, Judgement, Look, Mind, PaintIntent, Perception, PlanItem, Provenance, Reflection, StepBackNote, Verb, Verdict, ViewNote } from "./types"
 
@@ -126,6 +126,11 @@ function scene(p: Perception): string {
   if (p.seasonWords.length) out.push(`The garden now: ${p.seasonWords.join("; ")}.`)
   out.push(`He is in ${PLACES[p.place].name}.`)
   if (p.events.length) out.push(`Now: ${p.events.map(eventWords).join("; ")}.`)
+  const soon: string[] = []
+  const left = lightLeft(p.minute, p.sunset)
+  if (left > 0 && left <= 45) soon.push(`about ${left} minutes of light left to paint by`)
+  if (p.nextBell && p.nextBell.in <= 30) soon.push(`the bell for ${p.nextBell.meal} in ${p.nextBell.in} minutes`)
+  if (soon.length) out.push(`Soon: ${soon.join("; ")}.`)
   out.push(`He feels: ${p.feelings.join(", ") || "nothing in particular"}. Mood: ${p.mood}.`)
   out.push(`Painted today: ${p.paintedToday} minutes. Days running he has painted: ${p.paintedDaysRunning}. Journal written today: ${p.wroteToday ? "yes" : "no"}.`)
   if (p.plan) out.push(`His plan this morning: ${p.plan.text}`)
@@ -195,7 +200,7 @@ export function options(p: Perception): { id: string; say: string }[] {
   if (p.canvases.some((c) => c.status === "in_progress" || c.status === "abandoned")) o.push({ id: "look studio", say: "look over the canvases in the studio" })
   for (const c of p.canvases) if (c.status === "abandoned" || (c.status === "in_progress" && c.sittings >= 2)) o.push({ id: `destroy canvas:${c.id}`, say: `destroy "${c.title}"` })
   o.push({ id: `rest ${p.place === "water-garden" ? "studio" : p.place}`, say: "rest a while" })
-  o.push({ id: "write studio", say: p.wroteToday ? "write more in the journal" : "write the journal" })
+  if (!p.wroteToday && journalTime(p.minute, p.sunset)) o.push({ id: "write studio", say: "write the day's journal" })
   if (!meal && p.needs.hunger > 0.6) o.push({ id: "eat dining-room", say: "find something to eat" })
   return o
 }

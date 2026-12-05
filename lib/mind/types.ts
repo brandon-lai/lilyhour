@@ -77,6 +77,8 @@ export interface DayPlan {
   mind: Provenance
   /** the sky he planned by; a day planned without painting turns only if this changes */
   family?: Family
+  /** why a day is planned without painting (the simple mind's plans); it sets how easily the day turns */
+  rest?: "rain" | "frustration" | "tired" | "off"
 }
 
 /** What he sees when he looks at a view on purpose: measured from a small render. */
@@ -113,6 +115,8 @@ export interface Perception {
   seasonWords: string[]
   /** world events at this moment: "the bell for lunch" */
   events: string[]
+  /** the next meal bell today, if one is still to ring */
+  nextBell?: { meal: string; in: number }
   needs: Needs
   feelings: string[]
   mood: string

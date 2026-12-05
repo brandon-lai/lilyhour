@@ -118,16 +118,20 @@ export function eventsAt(s: WorldState, at: Date): string[] {
   return out
 }
 
-/** The next bell he might be called away by, after `at`, the same day. */
-export function nextBell(s: WorldState, at: Date): Date | undefined {
+/** The next meal bell he might be called away by, after `at`, the same day. */
+export function nextMeal(s: WorldState, at: Date): { meal: Meal; at: Date } | undefined {
   const l = local(at)
-  let best: number | undefined
+  let best: { meal: Meal; from: number } | undefined
   for (const k of Object.keys(MEALS) as Meal[]) {
     if (s.ate[k] === l.day) continue
     const from = MEALS[k].from(l.day)
-    if (from > l.minute && (best === undefined || from < best)) best = from
+    if (from > l.minute && (best === undefined || from < best.from)) best = { meal: k, from }
   }
-  return best === undefined ? undefined : atLocal(l.day, best)
+  return best && { meal: best.meal, at: atLocal(l.day, best.from) }
+}
+
+export function nextBell(s: WorldState, at: Date): Date | undefined {
+  return nextMeal(s, at)?.at
 }
 
 /** A fresh world: he wakes on `day` in his bedroom. */
