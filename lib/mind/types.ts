@@ -196,12 +196,22 @@ export interface DaySummary {
   history: { motif: string; band: Band; family: Family; progress: number; satisfaction: number; day: string }[]
 }
 
+/**
+ * What he sees, as small images (base64 WebP, about 384x288), for a mind that can look: the scene
+ * from the easel, and at a step back the canvas beside it. The world makes them only for the
+ * Copilot mind; the simple mind works from the numbers.
+ */
+export interface Look {
+  scene?: string
+  canvas?: string
+}
+
 export interface Mind {
   readonly name: Provenance
   plan(p: Perception): Promise<DayPlan>
   decide(p: Perception): Promise<Decision>
-  intend(p: Perception, motif: string, view: ViewNote): Promise<PaintIntent>
-  judge(p: Perception, s: StepBackNote): Promise<Judgement>
+  intend(p: Perception, motif: string, view: ViewNote, look?: Look): Promise<PaintIntent>
+  judge(p: Perception, s: StepBackNote, look?: Look): Promise<Judgement>
   reflect(p: Perception, d: DaySummary): Promise<Reflection>
   write(p: Perception, d: DaySummary): Promise<{ text: string; mind: Provenance }>
   /** credits spent by this mind since it was made */
