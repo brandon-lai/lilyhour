@@ -21,7 +21,7 @@ import { LogWriter, PASS, TOOL, quantise, type Stroke } from "./log"
 import { RecipeBook } from "./recipes"
 import { linearToOklab } from "./color"
 import { blurLab, boxBlur, orientation, toLab, type LabImage, type OrientationField, type RGBImage } from "./image"
-import { NP } from "./km"
+import { NP, WHITE, pigmentIndex } from "./km"
 import { noise2, rng } from "./math"
 
 export interface Intent {
@@ -911,6 +911,156 @@ export class PaintJob {
     for (let i = 0; i < n; i++) err += dist(C[i * 3], C[i * 3 + 1], C[i * 3 + 2], T[i * 3], T[i * 3 + 1], T[i * 3 + 2])
     return { coverage: 1 - canvas.bareFraction(), error: err / n }
   }
+
+  /**
+   * Scrape a passage: the palette knife drags the body of the paint off the part of the canvas
+   * furthest from what he sees, down to a stain in the weave, so it can be painted again. The
+   * passage is then repainted by the plan (a finished plan reopens for a round of corrections).
+   * Returns the strokes, their sim seconds, and the passage in canonical pixels.
+   */
+  scrapeWorst(): { strokes: number; seconds: number; rect: Rect } | null {
+    const { canvas, lab } = this
+    if (canvas.piles.length === 0) return null
+    this.refresh()
+    const W = canvas.w
+    const T = this.target.level(3).data
+    const B = Math.min(2 * TILE, canvas.w, canvas.h)
+    let best = -1
+    let bx = 0
+    let by = 0
+    for (let y0 = 0; y0 + B <= canvas.h; y0 += TILE / 2)
+      for (let x0 = 0; x0 + B <= W; x0 += TILE / 2) {
+        let s = 0
+        for (let y = y0; y < y0 + B; y += 2)
+          for (let x = x0; x < x0 + B; x += 2) {
+            const p = (y * W + x) * 3
+            s += dist(lab[p], lab[p + 1], lab[p + 2], T[p], T[p + 1], T[p + 2])
+          }
+        if (s > best) {
+          best = s
+          bx = x0
+          by = y0
+        }
+      }
+    const sc = canvas.scale
+    const inv = 1 / sc
+    const knife = 30
+    const rows = Math.max(2, Math.ceil(B / (knife * sc * 0.7)))
+    let strokes = 0
+    for (let r = 0; r < rows; r++) {
+      const y = by + ((r + 0.5) * B) / rows + (this.random() - 0.5) * 3
+      const bow = (this.random() - 0.5) * 6
+      const s: Stroke = quantise({
+        tool: TOOL.scrape,
+        x0: clampC((bx - 4) * inv, canvas.canonW),
+        y0: clampC(y * inv, canvas.canonH),
+        x1: clampC((bx + B / 2) * inv, canvas.canonW),
+        y1: clampC((y + bow) * inv, canvas.canonH),
+        x2: clampC((bx + B + 4) * inv, canvas.canonW),
+        y2: clampC((y + (this.random() - 0.5) * 4) * inv, canvas.canonH),
+        width: knife,
+        pile: 0,
+        load: 0,
+        thin: 0,
+        pressure: 200 + Math.floor(this.random() * 40),
+        seed: Math.floor(this.random() * 65536),
+      })
+      const hit = canvas.applyStroke(s)
+      this.log.stroke(s)
+      if (hit) this.markDirty(hit)
+      strokes++
+    }
+    // the round under way was planned against the paint that is now gone
+    this.queue = []
+    this.queueSpec = null
+    if (this.done) this.reopen()
+    return { strokes, seconds: strokes * 8, rect: { x0: Math.round(bx * inv), y0: Math.round(by * inv), x1: Math.round((bx + B) * inv), y1: Math.round((by + B) * inv) } }
+  }
+
+  /**
+   * Date the canvas, the way he dated a canvas only once he judged it finished: the year, small,
+   * in the lower right, with a pointed round brush in red. Never a name: these are not his
+   * pictures. Lighter red over a dark corner, deep red over a light one.
+   */
+  sign(text: string): { strokes: number; seconds: number } {
+    const { canvas, lab } = this
+    if (canvas.piles.length === 0) return { strokes: 0, seconds: 0 }
+    this.refresh()
+    const H = 26
+    const advance = H * 0.7
+    const glyphs = [...text].map((c) => GLYPHS[c]).filter(Boolean)
+    const right = canvas.canonW - 30
+    const bottom = canvas.canonH - 24
+    let x = right - glyphs.length * advance
+    const top = bottom - H
+    // how light is the corner it goes on?
+    const sc = canvas.scale
+    let sumL = 0
+    let n = 0
+    for (let yy = Math.floor(top * sc); yy < Math.ceil(bottom * sc); yy++)
+      for (let xx = Math.floor(x * sc); xx < Math.ceil(right * sc); xx++) {
+        sumL += lab[(yy * canvas.w + xx) * 3]
+        n++
+      }
+    const light = n ? sumL / n > 0.6 : true
+    const parts = new Array(NP).fill(0)
+    parts[pigmentIndex("vermilion")] = 255
+    parts[pigmentIndex("madder")] = light ? 210 : 40
+    if (!light) parts[WHITE] = 70
+    const pile = this.log.pile(parts)
+    let mixed = 0
+    if (pile >= canvas.piles.length) {
+      canvas.addPile(parts)
+      mixed = 1
+    }
+    this.log.pass(PASS.signature)
+    let strokes = 0
+    const j = () => (this.random() - 0.5) * 0.05
+    for (const g of glyphs) {
+      const slant = (yN: number) => (1 - yN) * 0.12 * H
+      for (const [ax, ay, bx2, by2, cx, cy] of g) {
+        const P = (u: number, v: number): [number, number] => [x + (u + j()) * advance * 0.82 + slant(v), top + (v + j()) * H]
+        const p0 = P(ax, ay)
+        const p1 = P(bx2, by2)
+        const p2 = P(cx, cy)
+        const s: Stroke = quantise({
+          tool: TOOL.round,
+          x0: clampC(p0[0], canvas.canonW),
+          y0: clampC(p0[1], canvas.canonH),
+          x1: clampC(p1[0], canvas.canonW),
+          y1: clampC(p1[1], canvas.canonH),
+          x2: clampC(p2[0], canvas.canonW),
+          y2: clampC(p2[1], canvas.canonH),
+          width: 3.6,
+          pile,
+          load: 175,
+          thin: 50,
+          pressure: 150,
+          seed: Math.floor(this.random() * 65536),
+        })
+        const hit = canvas.applyStroke(s)
+        this.log.stroke(s)
+        if (hit) this.markDirty(hit)
+        strokes++
+      }
+      x += advance
+    }
+    return { strokes, seconds: strokes * 4 + mixed * 25 }
+  }
+}
+
+/** Digits as quadratic strokes in a unit box (x right, y down): x0 y0, control, x2 y2. */
+const GLYPHS: Record<string, [number, number, number, number, number, number][]> = {
+  "0": [[0.5, 0, 0, 0.5, 0.45, 1], [0.45, 1, 1.05, 0.55, 0.5, 0]],
+  "1": [[0.25, 0.22, 0.45, 0.12, 0.6, 0], [0.6, 0, 0.55, 0.5, 0.5, 1]],
+  "2": [[0.15, 0.25, 0.5, -0.15, 0.85, 0.3], [0.85, 0.3, 0.6, 0.6, 0.1, 1], [0.1, 1, 0.5, 0.95, 0.9, 1]],
+  "3": [[0.15, 0.12, 0.85, -0.12, 0.45, 0.48], [0.45, 0.48, 1.05, 0.75, 0.15, 0.95]],
+  "4": [[0.65, 0, 0.4, 0.35, 0.1, 0.68], [0.1, 0.68, 0.5, 0.66, 0.9, 0.66], [0.66, 0.35, 0.64, 0.7, 0.62, 1]],
+  "5": [[0.85, 0, 0.55, 0.02, 0.25, 0], [0.25, 0, 0.22, 0.25, 0.2, 0.45], [0.2, 0.45, 1.1, 0.4, 0.15, 1]],
+  "6": [[0.8, 0.05, 0.1, 0.2, 0.25, 0.95], [0.25, 0.95, 0.95, 0.95, 0.25, 0.55]],
+  "7": [[0.1, 0, 0.5, 0.03, 0.9, 0], [0.9, 0, 0.55, 0.45, 0.35, 1]],
+  "8": [[0.5, 0.48, -0.1, 0.2, 0.5, 0], [0.5, 0, 1.05, 0.2, 0.5, 0.48], [0.5, 0.48, -0.15, 0.8, 0.5, 1], [0.5, 1, 1.15, 0.8, 0.5, 0.48]],
+  "9": [[0.8, 0.3, 0.45, -0.15, 0.2, 0.3], [0.2, 0.3, 0.45, 0.7, 0.8, 0.3], [0.8, 0.3, 0.75, 0.75, 0.35, 1]],
 }
 
 function dist(L1: number, a1: number, b1: number, L2: number, a2: number, b2: number): number {
