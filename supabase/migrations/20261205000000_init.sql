@@ -1,7 +1,7 @@
 -- Lilyhour: one painter, one garden, one world row. Everything is written by the tick (the
 -- server's own database role) and read by the site's server code; no table is exposed to the
--- anon or authenticated roles, so RLS is on everywhere with no policies (deny all) and their
--- grants are revoked as well.
+-- anon or authenticated roles: RLS is on everywhere, the one policy on each table denies them
+-- every row, and their grants are revoked as well.
 
 create table public.world (
   id smallint primary key default 1 check (id = 1),
@@ -188,6 +188,8 @@ begin
   foreach t in array array['world', 'ticks', 'days', 'memories', 'beliefs', 'canvases', 'canvas_strokes', 'sittings', 'journal_checks', 'weather', 'interventions'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from anon, authenticated', t);
+    -- said outright as well, so the intent is in the schema and not only in an absence
+    execute format('create policy %I on public.%I for all to anon, authenticated using (false) with check (false)', 'no api access', t);
   end loop;
 end $$;
 
