@@ -7,11 +7,17 @@ import { atLocal, local } from "../world/clock"
 import { CODE_HASH } from "../sim/code-hash.generated"
 import type { Sql } from "../sim/db"
 
-/** the longest the world sleeps between ticks is an hour; past this it has stopped */
-const STALE_MIN = 75
+/**
+ * The scheduler asks every minute whether a step is due, and a failed tick is retried five minutes
+ * later, so a world this far past its own next step has stopped. Measured against the world's
+ * schedule rather than the last tick's age, because the gap between ticks varies: an hour while he
+ * sleeps, twice that when the daily cap slows him.
+ */
+const OVERDUE_MIN = 20
 const DAY = 86400000
 
 export interface Health {
+  /** he is running on his own: the world is stepping on schedule (a failed tick that is being retried still counts) */
   ok: boolean
   checkedAt: string
   giverny: { day: string; time: string }
@@ -64,9 +70,9 @@ export async function health(sql: Sql, now = new Date()): Promise<Health> {
     noFix = { days: Math.max(0, Math.floor((now.getTime() - latest.at.getTime()) / DAY)), since: latest.at.toISOString(), reason: latest.reason }
   }
   const lastAt = last ? new Date(last.finished_at ?? last.started_at) : null
-  const fresh = !!lastAt && now.getTime() - lastAt.getTime() < STALE_MIN * 60000
+  const overdue = !w || now.getTime() - new Date(w.next_tick_at).getTime() > OVERDUE_MIN * 60000
   return {
-    ok: !!w && fresh && !!last?.ok,
+    ok: !!w && !!last && !overdue,
     checkedAt: now.toISOString(),
     giverny: { day: l.day, time: `${String(l.hh).padStart(2, "0")}:${String(l.mm).padStart(2, "0")}` },
     live: !!w?.live_since,
