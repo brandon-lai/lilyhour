@@ -671,10 +671,16 @@ async function beginSitting(ctx: Ctx, d: PendingDecision, at: Date, writes: Writ
   ctx.canvases = undefined
 }
 
-const REFRESH_MIN = 15
+/**
+ * How often the reference is rendered afresh while he paints (besides each time a tick puts the
+ * canvas back on the easel, and after every change of approach). A render at painting size costs
+ * 1.5 to 2 s of a Vercel CPU, and at 15 minutes renders were the largest part of a painting
+ * tick; half an hour still follows the clouds and the sun.
+ */
+const REFRESH_MIN = 30
 
 /** When the light to paint by ends today: the world calls a step-back then, as a meal bell does. */
-function lightEnds(at: Date): Date {
+export function lightEnds(at: Date): Date {
   const l = local(at)
   return atLocal(l.day, sunMinutes(l.day).set + PAINT_LIGHT.afterSet)
 }

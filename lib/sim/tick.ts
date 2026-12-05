@@ -13,7 +13,7 @@ import type { Sql } from "./db"
 import { freshState, nextBell, wakeMinute, type WorldState } from "./state"
 import { endTick, LEASE_SECONDS, LeaseLost, markLive, noteCode, releaseLease, startTick, takeLease } from "./store"
 import { loadWeather } from "./weather"
-import { step, type Ctx } from "./world"
+import { lightEnds, step, type Ctx } from "./world"
 
 export interface TickOptions {
   /** the sim clock; only the local runner passes it */
@@ -61,7 +61,17 @@ async function ensureWorld(sql: Sql, now: Date) {
   await sql`insert into public.world (id, sim_at, state, next_tick_at, core_hash) values (1, ${now}, ${sql.json(state as never)}, ${now}, ${CORE_HASH}) on conflict (id) do nothing`
 }
 
-/** When the world next needs a tick: the end of what he is doing, a step back, a bell, waking. */
+/**
+ * When the world next needs a tick: the end of what he is doing, a bell, waking.
+ *
+ * While he paints, the world ticks on the heartbeat rather than at every step-back. A painting
+ * tick replays the canvas's whole stroke log and renders his view afresh, and on Vercel that is
+ * nearly all of the project's Active CPU, an allowance shared by every project on Brandon's team
+ * (README, "Limits"). The step-backs inside the hour still happen at their own sim times, run by
+ * the next tick's catch-up, so his day is the same; only the now line lags, and it says "as of"
+ * when. A bell and the light's end keep their own ticks, so the now line never leaves him at the
+ * easel through lunch or into the dark.
+ */
 export function nextTickAt(ctx: Pick<Ctx, "state" | "simAt">, now: Date, capped: boolean): Date {
   const s = ctx.state
   const beat = (capped ? 2 : 1) * HEARTBEAT_MIN
@@ -71,8 +81,8 @@ export function nextTickAt(ctx: Pick<Ctx, "state" | "simAt">, now: Date, capped:
   }
   if (s.act.verb === "sleep") consider(s.act.until)
   else if (s.sitting) {
-    consider(s.sitting.nextStepBack)
     consider(nextBell(s, now))
+    consider(lightEnds(now))
   } else consider(s.act.until)
   // never sooner than a minute (pg_cron's grain), and slowed when the credit cap is reached
   const floor = now.getTime() + (capped ? 2 : 1) * MIN
@@ -165,7 +175,9 @@ export async function tick(sql: Sql, opts: TickOptions = {}): Promise<TickResult
       hours: weather.hours,
       simAt: simFrom,
       state,
-      paintBudgetMs: opts.paintBudgetMs ?? 8000,
+      // an hour at the easel on a mature canvas (replaying some 25,000 strokes, then painting)
+      // takes about 9 s of a Vercel CPU; a tick that ran out would only open the canvas again
+      paintBudgetMs: opts.paintBudgetMs ?? 20000,
       paintMs: 0,
       log,
       credits: 0,
