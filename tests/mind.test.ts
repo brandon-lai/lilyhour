@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CopilotMind, type AskRequest, type Transport } from "../lib/mind/copilot"
+import { CopilotMind, words, type AskRequest, type Transport } from "../lib/mind/copilot"
 import { FRESH } from "../lib/mind/needs"
 import type { CanvasNote, DaySummary, Perception, StepBackNote, ViewNote } from "../lib/mind/types"
 
@@ -100,4 +100,15 @@ test("every schema the Copilot mind sends is one the API takes", async () => {
   const intend = sent.find((s) => s.method === "intend")!.schema as { properties: Record<string, { description?: string }> }
   assert.equal(intend.properties.warmth.description, "from -1 to 1")
   assert.equal(intend.properties.palette.description, "at least 3 items, at most 8 items")
+})
+
+test("a note keeps his words and drops the JSON debris the model leaves after them", () => {
+  // as answered in prompt gate run 2 and the first Copilot sim day
+  assert.equal(words("Look again when the pearl-grey comes back.}", 240), "Look again when the pearl-grey comes back.")
+  assert.equal(words("Look again when that effect returns.2", 240), "Look again when that effect returns.")
+  assert.equal(words("Leave it be }", 240), "Leave it be")
+  // what is his stays
+  assert.equal(words('He said "enough."', 240), 'He said "enough."')
+  assert.equal(words("Total 307 minutes", 240), "Total 307 minutes")
+  assert.equal(words("Up at 6.", 240), "Up at 6.")
 })

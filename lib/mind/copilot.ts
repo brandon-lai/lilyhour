@@ -195,8 +195,14 @@ const clamp = (x: unknown, a: number, b: number, d: number) => {
   const n = typeof x === "number" && Number.isFinite(x) ? x : d
   return n < a ? a : n > b ? b : n
 }
-const words = (x: unknown, max: number) => {
-  const s = typeof x === "string" ? x.replace(/\s+/g, " ").trim() : ""
+/**
+ * His words as the world keeps them. Under structured output the model sometimes "closes" the JSON
+ * inside the string, so a judge note ends "…when the pearl returns.}" (three of four in prompt gate
+ * run 2) or "…returns.2" (the first Copilot sim day). Only digits and brackets after the last
+ * sentence's own punctuation are dropped; a closing quote stays.
+ */
+export const words = (x: unknown, max: number) => {
+  const s = typeof x === "string" ? x.replace(/\s+/g, " ").trim().replace(/([.!?…])[\s\d{}[\]]+$/u, "$1").replace(/\s*[{}[\]]+$/, "") : ""
   if (!s) throw new Error("empty words")
   return s.slice(0, max)
 }
@@ -365,7 +371,7 @@ He steps back from "${s.canvas.title}" (${s.canvas.sittings} sittings; after "${
 - This sitting: ${s.minutesThisSitting} of the ${s.intendedMinutes} minutes he meant to give it. Step-backs so far: ${s.stepBacks}.
 - ${s.planDone ? "The whole canvas is laid in; what is left is correction and finish." : "He is still laying in the canvas."}
 - ${s.lightMatches ? "The light is still the canvas's light." : "The light has changed: it is no longer the canvas's light."}
-Decide: "continue" as he is; "change" his approach (looser: -0.2 to 0.2, warmer: -0.2 to 0.2); "scrape" the worst passage off with the knife and paint it again; "stop" for today and come back another day; "abandon" the canvas (it stays in the studio, unfinished); or "finish" it, and say whether he signs it with the date ("sign"). A canvas needs most of its surface covered before it can be finished. "words" is what he says to himself.`
+Decide: "continue" as he is; "change" his approach (looser: -0.2 to 0.2, warmer: -0.2 to 0.2); "scrape" the worst passage off with the knife and paint it again; "stop" for today and come back another day; "abandon" the canvas (it stays in the studio, unfinished); or "finish" it, and say whether he signs it with the date ("sign"). A canvas needs most of its surface covered before it can be finished. "words" is what he says to himself, in a painter's words: never these numbers.`
     const schema = obj({ verdict: { enum: VERDICTS }, looser: nullable(num(-0.2, 0.2)), warmer: nullable(num(-0.2, 0.2)), sign: nullable({ type: "boolean" }), words: str(240) })
     const images = look?.canvas && look.scene ? [look.canvas, look.scene] : undefined
     const a = await this.ask("judge", 30, prompt, schema, images)
