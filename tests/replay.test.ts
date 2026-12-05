@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { PaintCanvas } from "../lib/engine/canvas"
 import { LogWriter, VERSION, readLog } from "../lib/engine/log"
-import { DEFAULT_INTENT, PaintJob, Target } from "../lib/engine/painter"
+import { DEFAULT_INTENT, PASS_COUNT, PaintJob, Target, type SavedPlan } from "../lib/engine/painter"
 import { applyEvents, renderLog, replay } from "../lib/engine/replay"
 
 const W = 192
@@ -94,4 +94,40 @@ test("a log painted under another engine version is refused, not misrendered", (
   const old = Uint8Array.from(bytes)
   old[4] = VERSION - 1
   assert.throws(() => renderLog(old), /version/)
+})
+
+test("a painting carried across ticks resumes from its log and its saved plan", () => {
+  // the tick keeps no canvas: each one replays the log, resumes the plan, paints a little, saves
+  const intent = { ...DEFAULT_INTENT, seed: 11 }
+  const target = new Target({ w: W, h: H, data: scene(), channels: 3 }, W, H, 1, intent)
+  let bytes: Uint8Array | undefined
+  let saved: SavedPlan = { pass: 0, strokesInPass: 0, scans: 0, midScan: false }
+  let last: PaintJob | undefined
+  let cut = 0
+  for (let tick = 0; tick < 400; tick++) {
+    const canvas = bytes ? replay(bytes).canvas : new PaintCanvas(W, H, 1)
+    const log = new LogWriter({ version: VERSION, canonW: W, canonH: H, seed: intent.seed }, bytes)
+    const job = PaintJob.resume(log, canvas, target, intent, saved, tick + 1)
+    if (tick % 6 === 0) job.session(tick / 6, 9 * 60)
+    const r = job.paint(45)
+    saved = job.snapshot()
+    if (saved.midScan) cut++
+    bytes = log.bytes()
+    last = job
+    if (r.finished || r.strokes === 0) break
+  }
+  assert.ok(saved.pass >= PASS_COUNT, `stopped at pass ${saved.pass}`)
+  assert.ok(cut > 0, "no tick ended mid-scan, so resuming a cut round went untested")
+  const whole = paintSmall()
+  const strokes = renderLog(bytes!).strokes
+  const unbroken = renderLog(whole.bytes).strokes
+  assert.ok(strokes > unbroken * 0.6 && strokes < unbroken * 1.6, `${strokes} strokes across ticks, ${unbroken} unbroken`)
+  // each pass is marked once, however many ticks it spans
+  const marks = readLog(bytes!).events.filter((e) => e.type === "pass").map((e) => (e as { pass: number }).pass)
+  assert.deepEqual(marks, [...new Set(marks)])
+  const mine = new Uint8Array(W * H * 4)
+  last!.canvas.render(mine)
+  const theirs = new Uint8Array(W * H * 4)
+  replay(bytes!).canvas.render(theirs)
+  assert.equal(sha(theirs), sha(mine))
 })

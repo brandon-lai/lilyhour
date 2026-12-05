@@ -47,6 +47,15 @@ export interface Intent {
 
 export const MONET_PALETTE = ["lead_white", "cadmium_yellow", "vermilion", "madder", "cobalt_violet", "ultramarine", "cobalt_blue", "viridian", "emerald_green"]
 
+/**
+ * His palette in the world's year. Monet to Georges Durand-Ruel, June 1905: "blanc d'argent,
+ * jaune cadmium, vermillon, garance foncée, bleu de cobalt, vert émeraude et c'est tout", where
+ * vert émeraude is viridian. Roy (2007) also finds cobalt violet and French ultramarine in the
+ * Water-Lilies of these years, and no copper-arsenite emerald green, which he had given up.
+ * The Phase 0 test paintings keep MONET_PALETTE, so their logs still replay to the same images.
+ */
+export const PALETTE_1903 = ["lead_white", "cadmium_yellow", "vermilion", "madder", "cobalt_violet", "ultramarine", "cobalt_blue", "viridian"]
+
 export const DEFAULT_INTENT: Intent = {
   warmth: 0.3,
   looseness: 0.5,
@@ -310,6 +319,31 @@ export interface PlanState {
   pass: number
   strokesInPass: number
   scans: number
+  /** the pass whose start is already written to the log */
+  marked?: number
+}
+
+/** What a later tick needs to carry a painting on: the plan's place, and how far into a round it got. */
+export interface SavedPlan extends PlanState {
+  midScan: boolean
+  /** base64 bitmaps over the round's grid: cells already looked at, and cells a stroke crossed */
+  visited?: string
+  covered?: string
+}
+
+function packBits(a: Uint8Array): string {
+  const out = new Uint8Array(Math.ceil(a.length / 8))
+  for (let i = 0; i < a.length; i++) if (a[i]) out[i >> 3] |= 1 << (i & 7)
+  let bin = ""
+  for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i])
+  return btoa(bin)
+}
+
+function unpackBits(b64: string, n: number): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(n)
+  for (let i = 0; i < n; i++) out[i] = (bin.charCodeAt(i >> 3) >> (i & 7)) & 1
+  return out
 }
 
 export interface StepBack {
@@ -340,6 +374,9 @@ export class PaintJob {
   private spare: number | null = null
   /** cells of the current scan's grid already crossed by one of its strokes */
   private covered: Uint8Array = new Uint8Array(0)
+  /** cells of the current scan's grid already taken from the queue */
+  private visited: Uint8Array = new Uint8Array(0)
+  private carry: { visited: string; covered: string } | null = null
   private coverG = 1
   private coverW = 1
 
@@ -357,6 +394,23 @@ export class PaintJob {
     this.tilesX = Math.ceil(canvas.w / TILE)
     this.tilesY = Math.ceil(canvas.h / TILE)
     this.dirty = new Uint8Array(this.tilesX * this.tilesY).fill(1)
+  }
+
+  /**
+   * Carry on a saved plan in a new job, on a canvas replayed from the log. A round cut off
+   * mid-scan is looked at afresh: he steps back, sees what still needs paint, and goes on.
+   */
+  static resume(log: LogWriter, canvas: PaintCanvas, target: Target, intent: Intent, saved: SavedPlan, chunkSeed: number): PaintJob {
+    const state: PlanState = { pass: saved.pass, strokesInPass: saved.strokesInPass, scans: saved.midScan ? Math.max(0, saved.scans - 1) : saved.scans, marked: saved.marked }
+    const job = new PaintJob(log, canvas, target, intent, state, chunkSeed)
+    if (saved.midScan && saved.visited && saved.covered) job.carry = { visited: saved.visited, covered: saved.covered }
+    return job
+  }
+
+  snapshot(): SavedPlan {
+    const state = { pass: this.state.pass, strokesInPass: this.state.strokesInPass, scans: this.state.scans, marked: this.state.marked }
+    if (this.queue.length === 0) return { ...state, midScan: false }
+    return { ...state, midScan: true, visited: packBits(this.visited), covered: packBits(this.covered) }
   }
 
   /** Start a sitting. Paint from earlier days is drier and takes new paint on top. */
@@ -402,19 +456,33 @@ export class PaintJob {
           this.advance()
           continue
         }
-        if (this.state.strokesInPass === 0 && this.state.scans === 0) this.log.pass(spec.pass)
+        if (this.state.marked !== this.state.pass) {
+          this.log.pass(spec.pass)
+          this.state.marked = this.state.pass
+        }
         this.queue = this.scan(spec)
         this.queueSpec = spec
         this.coverG = this.cellSize(spec)
         this.coverW = Math.ceil(this.canvas.w / this.coverG)
         this.covered = new Uint8Array(this.coverW * Math.ceil(this.canvas.h / this.coverG))
+        this.visited = new Uint8Array(this.covered.length)
+        if (this.carry) {
+          // a round an earlier tick began: what it already looked at is not looked at again
+          const n = this.covered.length
+          this.visited = unpackBits(this.carry.visited, n)
+          this.covered = unpackBits(this.carry.covered, n)
+          const seen = this.visited
+          this.queue = this.queue.filter((q) => !seen[this.cellOf(q)])
+          this.carry = null
+        }
         this.state.scans++
         if (this.queue.length === 0) continue
       }
       const p = this.queue.pop()!
       // A long stroke already laid across this cell in this round: usually leave it alone, so
       // marks keep their length instead of being buried under their neighbours.
-      const cell = Math.floor((p % this.canvas.w) / this.coverG) + Math.floor(p / this.canvas.w / this.coverG) * this.coverW
+      const cell = this.cellOf(p)
+      this.visited[cell] = 1
       const filling = spec.pass === PASS.layIn && this.state.scans > 1
       if (!filling && this.covered[cell] && this.random() < 0.8) continue
       const r = this.strokeAt(p, spec)
@@ -425,6 +493,10 @@ export class PaintJob {
       }
     }
     return { strokes, seconds, finished: this.state.pass >= PASS_COUNT }
+  }
+
+  private cellOf(p: number): number {
+    return Math.floor((p % this.canvas.w) / this.coverG) + Math.floor(p / this.canvas.w / this.coverG) * this.coverW
   }
 
   private advance() {
@@ -502,10 +574,11 @@ export class PaintJob {
           continue
         }
         if (layIn) {
-          // the whole canvas is laid in thinly, to kill the white of the ground
+          // the whole canvas is laid in thinly, to kill the white of the ground; a lay-in resumed
+          // on a later tick passes over what is already laid in (on a fresh canvas, nothing is)
           const x = Math.min(W - 1, Math.floor(cx + this.random() * (x1 - cx)))
           const y = Math.min(H - 1, Math.floor(cy + this.random() * (y1 - cy)))
-          out.push(y * W + x)
+          if (canvas.thick[y * W + x] < 0.35) out.push(y * W + x)
           continue
         }
         let sum = 0
