@@ -19,7 +19,7 @@ export interface TickOptions {
   /** the sim clock; only the local runner passes it */
   now?: Date
   kind?: "live" | "rehearsal"
-  /** wall-clock budget for steps; the function's own limit is 60 s */
+  /** wall-clock budget for starting new steps; the route's maxDuration is 120 s */
   wallMs?: number
   /** milliseconds of painting CPU per tick */
   paintBudgetMs?: number

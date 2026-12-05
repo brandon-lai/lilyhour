@@ -1,0 +1,156 @@
+// The tick's failure paths, against a real local Postgres (skipped when none is running): an
+// overlapping tick leaves the world alone, missed ticks catch up, an Open-Meteo failure falls back
+// to the seasonal model, the credit cap slows him and never stops him, and a step that keeps
+// failing is stepped round rather than holding him still.
+import { after, before, test } from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import postgres from "postgres"
+import { DAILY_CREDIT_CAP, type MindSet } from "../lib/mind"
+import { SimpleMind } from "../lib/mind/simple"
+import type { Mind } from "../lib/mind/types"
+import { local } from "../lib/world/clock"
+import { loadWorld, releaseLease, takeLease } from "../lib/sim/store"
+import { tick, type TickOptions } from "../lib/sim/tick"
+import type { Sql } from "../lib/sim/db"
+
+const DB = "lilyhour_test"
+const H = 3600000
+let up = false
+try {
+  execFileSync("pg_isready", ["-q"])
+  up = true
+} catch {
+  up = false
+}
+const skip = up ? false : "no local Postgres"
+let sql: Sql
+
+before(async () => {
+  if (!up) return
+  execFileSync("dropdb", ["--if-exists", DB])
+  execFileSync("createdb", [DB])
+  execFileSync("psql", ["-q", "-v", "ON_ERROR_STOP=1", "-d", DB, "-c", "do $$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; end $$"])
+  execFileSync("psql", ["-q", "-v", "ON_ERROR_STOP=1", "-d", DB, "-f", "supabase/migrations/20261205000000_init.sql"])
+  sql = postgres(`postgres://localhost:5432/${DB}`, { prepare: false, max: 3, onnotice: () => {} }) as unknown as Sql
+})
+
+after(async () => {
+  if (!up) return
+  await (sql as unknown as postgres.Sql).end()
+  execFileSync("dropdb", ["--if-exists", DB])
+})
+
+const quiet = () => {}
+const opts = (now: Date, more: Partial<TickOptions> = {}): TickOptions => ({ now, kind: "rehearsal", refreshWeather: false, log: quiet, ...more })
+const simAt = async () => (await loadWorld(sql))!.sim_at.getTime()
+
+test("an overlapping tick finds the world leased and leaves it alone", { skip }, async () => {
+  // before dawn in Giverny, so the hours that follow hold a waking, a plan and a working day
+  const t0 = new Date("2026-12-01T03:30:00Z")
+  const first = await tick(sql, opts(t0))
+  assert.equal(first.ok, true)
+  const before = await simAt()
+
+  const other = randomUUID()
+  assert.ok(await takeLease(sql, other, 150))
+  const r = await tick(sql, opts(new Date(t0.getTime() + 2 * H)))
+  assert.equal(r.busy, true)
+  assert.equal(r.steps, 0)
+  assert.equal(await simAt(), before, "the busy tick moved the world")
+  await releaseLease(sql, other, t0)
+
+  // two at once: exactly one runs
+  const later = new Date(t0.getTime() + 3 * H)
+  const both = await Promise.all([tick(sql, opts(later)), tick(sql, opts(later))])
+  assert.equal(both.filter((x) => x.busy).length, 1)
+  assert.equal(both.filter((x) => !x.busy && x.ok).length, 1)
+  const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from public.ticks where busy`
+  assert.equal(n, 2, "each busy tick is in the log")
+})
+
+test("missed ticks catch up: the world steps from where it stopped to now", { skip }, async () => {
+  const from = await simAt()
+  const now = new Date(from + 7 * H)
+  // a tick cut short leaves him behind and asks to be called again at once
+  const short = await tick(sql, opts(now, { wallMs: 0 }))
+  assert.equal(short.ok, true)
+  assert.equal(short.behind, true)
+  assert.equal(short.next, now.toISOString())
+  let r = short
+  let steps = 0
+  for (let i = 0; i < 40 && r.behind; i++) {
+    r = await tick(sql, opts(now))
+    steps += r.steps
+  }
+  assert.equal(r.ok, true)
+  assert.equal(r.behind, false)
+  assert.ok(steps > 5, `only ${steps} steps in seven hours of his day`)
+  assert.ok(now.getTime() - (await simAt()) < 60000, "the world did not reach now")
+})
+
+test("an Open-Meteo failure falls back to the seasonal model, and he goes on", { skip }, async () => {
+  await sql`delete from public.weather`
+  for (const fetcher of [
+    (async () => {
+      throw new TypeError("fetch failed")
+    }) as typeof fetch,
+    (async () => new Response("upstream down", { status: 502 })) as typeof fetch,
+  ]) {
+    const from = await simAt()
+    const now = new Date(from + 2 * H)
+    const r = await tick(sql, opts(now, { refreshWeather: true, fetcher }))
+    assert.equal(r.ok, true, r.error)
+    assert.match(r.weather ?? "", /^seasonal \(open-meteo failed: /)
+    assert.ok((await simAt()) > from, "the world stopped")
+  }
+})
+
+test("the daily credit cap slows his ticks and never stops him", { skip }, async () => {
+  const was = process.env.LILYHOUR_MIND
+  process.env.LILYHOUR_MIND = "copilot"
+  try {
+    const w = (await loadWorld(sql))!
+    const now = new Date(w.sim_at.getTime() + 3 * H)
+    w.state.credits = { day: local(now).day, spent: DAILY_CREDIT_CAP, calls: 40 }
+    await sql`update public.world set state = ${sql.json(w.state as never)} where id = 1`
+    const r = await tick(sql, opts(now))
+    assert.equal(r.ok, true, r.error)
+    assert.equal(r.mind, "simple (credit cap)")
+    assert.ok(r.steps > 0, "he stopped")
+    assert.ok(now.getTime() - (await simAt()) < 60000, "his time slowed: it must not")
+    // the next tick is never sooner than two minutes away (one, uncapped)
+    assert.ok(new Date(r.next!).getTime() - now.getTime() >= 2 * 60000)
+  } finally {
+    if (was === undefined) delete process.env.LILYHOUR_MIND
+    else process.env.LILYHOUR_MIND = was
+  }
+})
+
+test("a step that fails three ticks running is stepped round, not left to hold him", { skip }, async () => {
+  const broken = new Proxy({} as Mind, {
+    get: (_t, k) => (k === "name" ? "simple" : k === "spent" ? () => 0 : async () => Promise.reject(new Error("a broken mind"))),
+  })
+  const bad: MindSet = { strong: broken, routine: broken, simple: broken as unknown as SimpleMind, label: "broken", capped: false }
+  // wake him into a day that needs decisions
+  const from = await simAt()
+  const now = new Date(from + 30 * H)
+  let failed = 0
+  for (let i = 0; i < 8; i++) {
+    const r = await tick(sql, opts(now, { minds: bad }))
+    if (!r.ok) failed++
+    // a failed tick leaves the world where its last good step put it, and is retried in five minutes
+    if (!r.ok) assert.equal(new Date(r.next!).getTime() - now.getTime(), 5 * 60000)
+    const [rec] = await sql`select 1 from public.ticks where status = 'recovered'`
+    if (rec) break
+  }
+  assert.ok(failed >= 3, `only ${failed} failed ticks`)
+  const [rec] = await sql<{ error: string }[]>`select error from public.ticks where status = 'recovered' order by id desc limit 1`
+  assert.ok(rec, "no recovery after three failures")
+  // with a working mind again, he carries on to now
+  let r = await tick(sql, opts(now))
+  for (let i = 0; i < 40 && r.behind; i++) r = await tick(sql, opts(now))
+  assert.equal(r.ok, true, r.error)
+  assert.ok(now.getTime() - (await simAt()) < 60000)
+})

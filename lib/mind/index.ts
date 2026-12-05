@@ -31,6 +31,8 @@ export async function mindsFor(spentToday: number): Promise<MindSet> {
   const simple = new SimpleMind()
   const capped = spentToday >= DAILY_CREDIT_CAP
   if (!copilotWanted()) return { strong: simple, routine: simple, simple, label: "simple", capped }
+  // past the cap the Copilot runtime is not even started
+  if (capped) return { strong: simple, routine: simple, simple, label: "simple (credit cap)", capped }
   if (copilot === undefined) {
     try {
       const m = await import("./copilot")
@@ -40,7 +42,7 @@ export async function mindsFor(spentToday: number): Promise<MindSet> {
       copilot = null
     }
   }
-  if (!copilot || capped) return { strong: simple, routine: simple, simple, label: copilot ? "simple (credit cap)" : "simple (copilot unavailable)", capped }
+  if (!copilot) return { strong: simple, routine: simple, simple, label: "simple (copilot unavailable)", capped }
   const routine = spentToday >= DAILY_CREDIT_CAP * ROUTINE_SHARE ? simple : copilot.routine
   return { strong: copilot.strong, routine, simple, label: routine === simple ? "copilot strong, simple routine" : "copilot", capped }
 }
